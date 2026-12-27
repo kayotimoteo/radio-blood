@@ -1,0 +1,68 @@
+namespace radio_blood
+
+priv const SAMPLE: str = """
+{"success":true,"result":[
+{"track_artist":"Till Lindemann","track_title":"\\u00dcbers Meer","track_image":"","track_played":1798410441},
+{"track_artist":"Black Sabbath","track_title":"N.I.B.","track_image":"https:\\/\\/coverart.instant.audio\\/a.jpg","track_played":1798411234}
+]}
+"""
+
+test "the feed is parsed with the newest track first" {
+    let bytes = std.bytes.of_str(SAMPLE)
+    let tracks = parse_playlist(bytes.view_of())?
+    assert tracks.len() == 2
+    assert tracks[0].track_title == "N.I.B."
+    assert tracks[0].track_image == "https://coverart.instant.audio/a.jpg"
+    assert tracks[1].track_title == "Übers Meer"
+    assert tracks[1].track_image.is_empty()
+}
+
+priv fn refused(body: str) -> bool {
+    let bytes = std.bytes.of_str(body)
+    (try parse_playlist(bytes.view_of())).is_err()
+}
+
+test "an error page, a truncated body and success=false are all refused" {
+    assert refused("<!doctype html><title>403</title>")
+    assert refused("{\"success\":true,\"result\":[{\"track_artist\":\"U2\"")
+    assert refused("{\"success\":false,\"result\":[]}")
+    assert refused("{\"success\":true,\"result\":[]}")
+}
+
+test "the public station page gives ordered tracks without inventing timestamps" {
+    let html = """
+    <div data-playlist-current-song class="playlist__item">
+        <img class="playlist__img" src="https://coverart.instant.audio/current.jpg">
+        <span class="playlist__song-name">Dagen F&#248;r &amp; Later</span>
+        <span class="playlist__artist-name">A &amp; B</span>
+    </div>
+    <ul data-playlist-previous-songs><li>
+        <img class="playlist__img" src="https://cdn.instant.audio/images/logos/kiss.png">
+        <span class="playlist__song-name">Sangue Latino</span>
+        <span class="playlist__artist-name">Ney Matogrosso</span>
+    </li></ul>
+    """
+    let bytes = std.bytes.of_str(html)
+    let tracks = parse_station_page(bytes.view_of())?
+    assert tracks.len() == 2
+    assert tracks[0].track_title == "Dagen Før & Later"
+    assert tracks[0].track_artist == "A & B"
+    assert tracks[0].track_image == "https://coverart.instant.audio/current.jpg"
+    assert tracks[0].track_played == 0
+    assert tracks[1].track_title == "Sangue Latino"
+    assert tracks[1].track_image.is_empty()
+    assert tracks[1].track_played == 0
+}
+
+test "elapsed time" {
+    assert elapsed_text(-3) == "0:00"
+    assert elapsed_text(167) == "2:47"
+    assert elapsed_text(3725) == "1:02:05"
+}
+
+test "clock time follows the zone across midnight" {
+    // 2026-12-27 22:40:34 UTC.
+    assert clock_text(1798411234, 0) == "22:40"
+    assert clock_text(1798411234, -10_800) == "19:40"
+    assert clock_text(1798411234, 7200) == "00:40"
+}

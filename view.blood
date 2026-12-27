@@ -1,0 +1,335 @@
+/// The window: a header, the current track or the history, and the player controls.
+namespace radio_blood
+
+pub const DROP_W_PT: f32 = 24.0
+pub const DROP_H_PT: f32 = 36.0
+pub const GLYPH_PT: f32 = 22.0
+pub const WINDOW_ICON_PT: f32 = 10.0
+pub const STAMP_WIDE_PT: f32 = 74.0
+pub const STAMP_SMALL_PT: f32 = 50.0
+pub const STAMP_H_PT: f32 = 25.0
+pub const BAR_PT: f32 = 150.0
+pub const BAR_H_PT: f32 = 16.0
+
+pub const FACE_DISPLAY: u8 = 16
+pub const FACE_TEXT: u8 = 17
+pub const FACE_STRONG: u8 = 18
+
+priv const EDGE: f32 = 56.0
+priv const STAGE_W: f32 = 560.0
+priv const POSTER: ui.Box = ui.Box { h: .Fill, gap: 32.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }
+priv const WINDOW_BUTTON_W: f32 = 36.0
+/// Puts the close icon, not its invisible button, on the page's right margin.
+priv const WINDOW_EDGE: f32 = EDGE - (WINDOW_BUTTON_W - WINDOW_ICON_PT) / 2.0
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+priv fn ground() -> ui.Color { rgb(0x0a0a0a) }
+priv fn paper() -> ui.Color { rgb(0xf2f2f2) }
+priv fn quiet() -> ui.Color { rgb(0xa6a6a6) }
+priv fn red() -> ui.Color { rgb(0xdc1f3a) }
+priv fn hot() -> ui.Color { rgb(0xff4057) }
+
+priv fn ink(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ground()) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.key(.Space, ui.Mods {}, .TogglePlay)
+        v.key(.Char { ch: 'm' }, ui.Mods {}, .ToggleMute)
+        v.key(.Char { ch: '1' }, ui.Mods {}, .Show(.Now))
+        v.key(.Char { ch: '2' }, ui.Mods {}, .Show(.History))
+        v.key(.Up, ui.Mods {}, .Volume(a.volume + 0.05))
+        v.key(.Down, ui.Mods {}, .Volume(a.volume - 0.05))
+        header(a, mut v)
+        v.col("body", ui.Box { h: .Fill, pad: ui.Insets { left: EDGE, right: EDGE, top: 0.0, bottom: 0.0 } }) { mut v =>
+            if a.tracks.is_empty() { waiting(a, mut v) } else {
+                match a.tab {
+                    .Now => now_playing(a, mut v)
+                    .History => history(a, mut v)
+                }
+            }
+        }
+        controls(a, mut v)
+    }
+}
+
+priv fn header(a: App, mut v: ui.View<Msg>) {
+    v.row("header", ui.Box { h: .Fixed { pt: 112.0 }, align: .Center, gap: 32.0, pad: ui.Insets { left: EDGE, right: WINDOW_EDGE, top: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.image("drop", ui.Size { w: DROP_W_PT, h: DROP_H_PT }, a.pics.drop)
+            v.decorative()
+            v.text("name", "RADIO BLOOD", ink(mut v, 34.0, FACE_DISPLAY, red()))
+        }
+        v.row("tabs", ui.Box { w: .Hug, gap: 26.0 }) { mut v =>
+            tab(mut v, "now", "NOW PLAYING", a.tab is .Now, .Show(.Now))
+            tab(mut v, "history", "HISTORY", a.tab is .History, .Show(.History))
+        }
+        v.space()
+        v.row("station", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.text("from", "live from", ink(mut v, 15.0, FACE_TEXT, quiet()))
+            v.text("kiss", "KISS FM 92.5", ink(mut v, 15.0, FACE_STRONG, paper()))
+        }
+        v.row("window", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            window_button(mut v, "minimize", "Minimize", a.pics.win_minimize, .Minimize)
+            window_button(mut v, "maximize", if a.maximized { "Restore" } else { "Maximize" },
+                if a.maximized { a.pics.win_restore } else { a.pics.win_maximize }, .ToggleMaximize)
+            window_button(mut v, "close", "Close", a.pics.win_close, .Close)
+        }
+    }
+}
+
+/// A bare icon that gets a background only under the pointer.
+priv fn window_button(mut v: ui.View<Msg>, key: str, label: str, icon: ui.ImageId, action: WindowAction) {
+    v.stack(key, ui.Box.fixed(WINDOW_BUTTON_W, 32.0)) { mut v =>
+        let (hover, pressed) = if action is .Close { (red(), rgb(0xa5142b)) } else { (rgb(0x242424), rgb(0x333333)) }
+        let style = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0)
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(hover), pressed_bg: .Some(pressed)
+            radius: 4.0
+        })
+        v.button_box("button", label, .Fill, .Fill, style, .Window(action))
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.image("icon", ui.Size { w: WINDOW_ICON_PT, h: WINDOW_ICON_PT }, icon)
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) {
+    v.col(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(15.0, FACE_TEXT)
+            color: .Some(if on { paper() } else { quiet() })
+            hover_color: .Some(paper())
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+        })
+        v.button_styled("label", label, st, msg)
+        let line = v.style(ui.Style { bg: .Some(if on { red() } else { rgb(0x505050) }) })
+        v.rect("line", ui.Box { h: .Fixed { pt: if on { 3.0 } else { 1.0 } }, style: line })
+    }
+}
+
+/// Text on a red ink stamp.
+priv fn stamped(mut v: ui.View<Msg>, key: str, label: str, w: f32, pic: ui.ImageId) {
+    v.stack(key, ui.Box.fixed(w, STAMP_H_PT)) { mut v =>
+        v.image("ink", ui.Size { w, h: STAMP_H_PT }, pic)
+        v.decorative()
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("label", label, ink(mut v, 14.0, FACE_STRONG, ground()))
+        }
+    }
+}
+
+/// Before the first playlist: the same poster as a track, so the first song slides into place.
+priv fn waiting(a: App, mut v: ui.View<Msg>) {
+    let offline = a.feed is .Offline
+    v.row("stage", POSTER) { mut v =>
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            headline(a, mut v, if offline { "OFFLINE" } else { "LOADING" }, if offline { "NO SIGNAL" } else { "TUNING IN" })
+            v.text("station", "KISS FM 92.5", ink(mut v, 24.0, FACE_STRONG, hot()))
+            v.spacer("s3", .Fill, .Fixed { pt: 4.0 })
+            let note = if offline { "Couldn't load the playlist. Trying again soon; the radio still plays." } else { "Finding out what's playing…" }
+            v.text_box("note", note, .Fill, .Hug, ink(mut v, 16.0, FACE_TEXT, quiet()))
+            v.spacer("s4", .Fill, .Fixed { pt: 24.0 })
+            signal(mut v, a.pulse, offline)
+        }
+        artwork(a, mut v)
+    }
+}
+
+priv const SIGNAL_BARS: u64 = 30
+priv const SIGNAL_H: f32 = 44.0
+
+/// A sound wave that moves while we wait, and a flat line without a signal.
+priv fn signal(mut v: ui.View<Msg>, pulse: f32, flat: bool) {
+    let st = v.style(ui.Style { bg: .Some(if flat { rgb(0x505050) } else { red() }), radius: 2.0 })
+    v.row("signal", ui.Box { h: .Fixed { pt: SIGNAL_H }, gap: 5.0, align: .Center }) { mut v =>
+        v.decorative()
+        for i in 0..SIGNAL_BARS {
+            let h: f32 = if flat { 4.0 } else { 4.0 + (SIGNAL_H - 4.0) * wave(i.to_f32() / (SIGNAL_BARS - 1).to_f32(), pulse) }
+            v.rect("bar$i", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: h }, style: st })
+        }
+    }
+}
+
+priv fn now_playing(a: App, mut v: ui.View<Msg>) {
+    let t = a.tracks[0]
+    v.row("stage", POSTER) { mut v =>
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            headline(a, mut v, if a.feed is .Offline { "LAST SEEN" } else { "ON AIR" }, t.track_title)
+            v.text("artist", t.track_artist, ink(mut v, 24.0, FACE_STRONG, hot()))
+            v.spacer("s3", .Fill, .Fixed { pt: 4.0 })
+            if t.track_played > 0 && !(a.feed is .Offline) {
+                v.text("since", "playing for ${elapsed_text(a.now - t.track_played)}", ink(mut v, 16.0, FACE_TEXT, quiet()))
+            }
+        }
+        artwork(a, mut v)
+    }
+}
+
+/// The stamp and the big title under it.
+priv fn headline(a: App, mut v: ui.View<Msg>, label: str, title: str) {
+    let vp = v.vp()
+    let text_w = std.f32.max(vp.w - EDGE * 2.0 - STAGE_W - 32.0, 200.0)
+    let text_h = std.f32.max(vp.h - 112.0 - 104.0 - 170.0, 150.0)
+    stamped(mut v, "stamp", label, STAMP_WIDE_PT, a.pics.stamp_wide)
+    v.spacer("s1", .Fill, .Fixed { pt: 14.0 })
+    let (size, lines) = fit_title(mut v, title, text_w, text_h)
+    let st = v.style(ui.Style {
+        font: ui.Font { line_height: size * 1.1, trim_line_height: false, ..ui.Font.sized(size, FACE_DISPLAY) }
+        color: .Some(paper())
+    })
+    for i in 0..lines.len() { v.text("line${i}", lines[i], st) }
+    v.spacer("s2", .Fill, .Fixed { pt: 14.0 })
+}
+
+/// The sleeve with the record leaning out from behind it.
+priv fn artwork(a: App, mut v: ui.View<Msg>) {
+    v.stack("art", ui.Box.fixed(STAGE_W, DISC_H_PT)) { mut v =>
+        v.decorative()
+        v.col("record", ui.Box { pad: ui.Insets { left: SLEEVE_PT - 60.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.image("disc", ui.Size { w: DISC_W_PT, h: DISC_H_PT }, a.pics.disc)
+        }
+        v.image("sleeve", ui.Size { w: SLEEVE_PT, h: SLEEVE_PT }, a.sleeve)
+    }
+}
+
+/// The largest size at which `title` fits `w` by `h`, and its lines at that size. Short titles get
+/// one word per line, as on a gig poster.
+priv fn fit_title(mut v: ui.View<Msg>, title: str, w: f32, h: f32) -> (f32, Vec<str>) {
+    let upper = title.upper()
+    let words: Vec<str> = []
+    for word in upper.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    let sizes: [f32; 8] = [116.0, 100.0, 84.0, 70.0, 58.0, 48.0, 38.0, 30.0]
+    if words.len() <= 3 && words.len() > 0 {
+        let size = sizes[0]
+        let fits = size * 1.1 * words.len().to_f32() <= h
+        for word in words { if v.measure_text(word, ui.Font.sized(size, FACE_DISPLAY)) > w { fits = false } }
+        if fits { return (size, words) }
+    }
+    for size in sizes {
+        let font = ui.Font.sized(size, FACE_DISPLAY)
+        let lines: Vec<str> = []
+        let line = ""
+        let fits = true
+        for word in words {
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if v.measure_text(longer, font) <= w { line = longer; continue }
+            if v.measure_text(word, font) > w { fits = false }
+            if !line.is_empty() { lines.push(line) }
+            line = word.clone()
+        }
+        if !line.is_empty() { lines.push(line) }
+        if (fits && size * 1.1 * lines.len().to_f32() <= h) || size == 30.0 { return (size, lines) }
+    }
+    (30.0, words)
+}
+
+priv const COL_TIME: f32 = 112.0
+priv const COL_THUMB: f32 = 64.0
+priv const COL_ARTIST: f32 = 380.0
+priv const ROW_H: f32 = 50.0
+
+priv fn history(a: App, mut v: ui.View<Msg>) {
+    let head = ink(mut v, 15.0, FACE_TEXT, quiet())
+    v.row("head", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+        v.text_box("time", "time", .Fixed { pt: COL_TIME + COL_THUMB }, .Hug, head)
+        v.text_box("song", "song", .Fill, .Hug, head)
+        v.text_box("artist", "artist", .Fixed { pt: COL_ARTIST }, .Hug, head)
+    }
+    v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
+        let rule = v.style(ui.Style { bg: .Some(rgb(0x1f1f1f)) })
+        for i in 0..a.tracks.len() {
+            let t = a.tracks[i]
+            v.col_ix(i, ui.Box {}) { mut v =>
+                v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+                v.row("row", ui.Box { h: .Fixed { pt: ROW_H - 1.0 }, align: .Center }) { mut v =>
+                    v.row("time", ui.Box { w: .Fixed { pt: COL_TIME } }) { mut v =>
+                        if i == 0 && !(a.feed is .Offline) { stamped(mut v, "now", "NOW", STAMP_SMALL_PT, a.pics.stamp_small) } else if t.track_played > 0 {
+                            v.text("at", clock_text(t.track_played, a.zone), ink(mut v, 16.0, FACE_TEXT, quiet()))
+                        }
+                    }
+                    v.row("thumb", ui.Box { w: .Fixed { pt: COL_THUMB } }) { mut v =>
+                        v.image("cover", ui.Size { w: THUMB_PT, h: THUMB_PT }, a.thumb_of(t.track_image))
+                        v.decorative()
+                    }
+                    let song = ink(mut v, 18.0, FACE_STRONG, if i == 0 { hot() } else { paper() })
+                    v.text_box("song", t.track_title, .Fill, .Hug, song)
+                    v.text_box("artist", t.track_artist, .Fixed { pt: COL_ARTIST }, .Hug, ink(mut v, 16.0, FACE_TEXT, quiet()))
+                }
+            }
+        }
+    }
+}
+
+priv fn controls(a: App, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(0x13110f)) })
+    let rule = v.style(ui.Style { bg: .Some(rgb(0x262626)) })
+    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+    v.row("controls", ui.Box { h: .Fixed { pt: 103.0 }, align: .Center, gap: 24.0, style: bar, pad: ui.Insets { left: EDGE, right: EDGE, top: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("play", ui.Box.fixed(76.0, 56.0)) { mut v =>
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0)
+                bg: .Some(ground()), hover_bg: .Some(rgb(0x1c1816)), pressed_bg: .Some(rgb(0x2a2320))
+                border_w: 1.0, border: .Some(rgb(0x35302d)), radius: 4.0
+            })
+            v.button_box("button", if a.playing { "Pause" } else { "Play" }, .Fill, .Fill, st, .TogglePlay)
+            v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.image("glyph", ui.Size { w: GLYPH_PT, h: GLYPH_PT }, if a.playing { a.pics.pause } else { a.pics.play })
+            }
+        }
+        if a.tab is .History && !a.tracks.is_empty() {
+            v.image("cover", ui.Size { w: THUMB_PT, h: THUMB_PT }, a.thumb_of(a.tracks[0].track_image))
+            v.decorative()
+        }
+        v.col("track", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            let live = a.playing && a.audio is .Playing
+            v.text("status", a.status(), ink(mut v, 16.0, FACE_STRONG, if live { hot() } else { paper() }))
+            let line = if a.tracks.is_empty() { "KISS FM 92.5, São Paulo" } else {
+                "${a.tracks[0].track_title}, ${a.tracks[0].track_artist}"
+            }
+            v.text_box("line", line, .Fill, .Hug, ink(mut v, 15.0, FACE_TEXT, quiet()))
+        }
+        volume(a, mut v)
+    }
+}
+
+priv fn volume(a: App, mut v: ui.View<Msg>) {
+    let level = a.loudness()
+    let percent = (level * 100.0 + 0.5).to_u64()
+    v.row("volume", ui.Box { w: .Hug, align: .Center, gap: 14.0 }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(15.0, FACE_TEXT)
+            color: .Some(quiet()), hover_color: .Some(paper())
+            bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+        })
+        v.button_styled("mute", if a.muted { "unmute" } else { "mute" }, st, .ToggleMute)
+        v.stack("bar", ui.Box.fixed(BAR_PT, 32.0)) { mut v =>
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            v.button_box("slider", "Volume", .Fill, .Fill, hit, .Volume(a.volume + 0.05))
+            v.describe_u64(0, percent)
+            v.on_drag { e =>
+                if e.kind is .Cancel || !(e.rect.w > 0.0) { return .None }
+                .Some(Msg.Volume(std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0)))
+            }
+            v.on_key(.Left, ui.Mods {}, .Volume(a.volume - 0.05))
+            v.on_key(.Right, ui.Mods {}, .Volume(a.volume + 0.05))
+            v.col("paint", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.decorative()
+                v.stack("tracks", ui.Box.fixed(BAR_PT, BAR_H_PT)) { mut v =>
+                    v.image("empty", ui.Size { w: BAR_PT, h: BAR_H_PT }, a.pics.bar_empty)
+                    v.row("full", ui.Box { w: .Fixed { pt: BAR_PT * level }, h: .Fixed { pt: BAR_H_PT }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                        v.image("ink", ui.Size { w: BAR_PT, h: BAR_H_PT }, a.pics.bar_full)
+                    }
+                }
+            }
+        }
+        v.text_box("percent", "$percent%", .Fixed { pt: 44.0 }, .Hug, v.style(ui.Style {
+            font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(quiet()), text_align: .Some(.Right)
+        }))
+    }
+}

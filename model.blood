@@ -1,0 +1,108 @@
+/// What the window shows, and how it changes when you do something. No I/O happens here: `sync.blood`
+/// compares this state with the outside world between frames.
+namespace radio_blood
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Now, History }
+
+@derive(Copy, Eq, Show)
+pub enum WindowAction { Minimize, ToggleMaximize, Close }
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    TogglePlay
+    ToggleMute
+    Volume(f32)
+    Show(Tab)
+    Window(WindowAction)
+    /// Sent four times a second so the clock moves and finished requests are picked up.
+    Tick
+}
+
+@derive(Copy, Eq, Show)
+pub enum FeedState { Loading, Ready, Offline }
+
+/// Artwork for one image URL. An empty `tones` means the blank cover.
+pub struct Cover {
+    url: str
+    job: Option<i32> = .None
+    tones: Vec<f32> = []
+    thumb: ui.ImageId = ui.ImageId.none()
+}
+
+/// Uploaded pictures that don't depend on the track.
+@derive(Copy)
+pub struct Pics {
+    disc: ui.ImageId = ui.ImageId.none()
+    drop: ui.ImageId = ui.ImageId.none()
+    play: ui.ImageId = ui.ImageId.none()
+    pause: ui.ImageId = ui.ImageId.none()
+    win_minimize: ui.ImageId = ui.ImageId.none()
+    win_maximize: ui.ImageId = ui.ImageId.none()
+    win_restore: ui.ImageId = ui.ImageId.none()
+    win_close: ui.ImageId = ui.ImageId.none()
+    stamp_wide: ui.ImageId = ui.ImageId.none()
+    stamp_small: ui.ImageId = ui.ImageId.none()
+    bar_full: ui.ImageId = ui.ImageId.none()
+    bar_empty: ui.ImageId = ui.ImageId.none()
+}
+
+priv const DEFAULT_VOLUME: f32 = 0.3
+
+pub struct App {
+    tab: Tab = .Now
+    /// Whether you asked for sound. `audio` says what the stream is actually doing.
+    playing: bool = false
+    audio: Audio = .Stopped
+    volume: f32 = DEFAULT_VOLUME
+    muted: bool = false
+    maximized: bool = false
+    /// Whether the window is on screen. It stays hidden until its frame and pictures are ready.
+    shown: bool = false
+    /// Seconds since the program started, which drives the loading wave.
+    pulse: f32 = 0.0
+    window_action: Option<WindowAction> = .None
+    feed: FeedState = .Loading
+    tracks: Vec<Track> = []
+    covers: Vec<Cover> = []
+    sleeve: ui.ImageId = ui.ImageId.none()
+    pics: Pics = Pics {}
+    /// Unix time in seconds, and the local zone's offset from UTC.
+    now: i64 = 0
+    zone: i64 = 0
+}
+
+pub fn update(mut a: App, msg: Msg) {
+    match msg {
+        .TogglePlay => a.playing = !a.playing
+        .ToggleMute => a.muted = !a.muted
+        .Volume(v) => {
+            a.volume = std.f32.clamp(v, 0.0, 1.0)
+            a.muted = false
+        }
+        .Show(tab) => a.tab = tab
+        .Window(action) => a.window_action = .Some(action)
+        .Tick => {}
+    }
+}
+
+/// Whether the loading wave is moving, so the window needs smooth frames.
+pub fn App.tuning(a: App) -> bool { a.tracks.is_empty() && a.feed is .Loading }
+
+/// The volume to send to the speakers.
+pub fn App.loudness(a: App) -> f32 { if a.muted { 0.0 } else { a.volume } }
+
+pub fn App.status(a: App) -> str {
+    if !a.playing { return "Paused" }
+    match a.audio {
+        .Playing => "Live"
+        .Buffering => "Buffering…"
+        .Failed => "Reconnecting…"
+        _ => "Connecting…"
+    }
+}
+
+pub fn App.thumb_of(a: App, url: str) -> ui.ImageId {
+    for c in a.covers { if c.url == url { return c.thumb } }
+    ui.ImageId.none()
+}

@@ -1,0 +1,438 @@
+/// Every picture in the window, drawn on the CPU as straight-alpha sRGB RGBA: the halftone covers,
+/// the dripping record, and the rough-edged stamps.
+///
+/// Functions take the display scale, so the halftone screen always lands on whole device pixels instead
+/// of being resampled into moiré.
+namespace radio_blood
+
+/// Tones kept along one edge of a cover. The feed's covers are 120 pixels wide, so this keeps
+/// all the detail they have.
+pub const GRID: u64 = 120
+
+pub const SLEEVE_PT: f32 = 420.0
+pub const THUMB_PT: f32 = 36.0
+pub const DISC_W_PT: f32 = 200.0
+pub const DISC_H_PT: f32 = 492.0
+
+pub struct Canvas {
+    w: u64
+    h: u64
+    px: Vec<u8>
+}
+
+pub fn Canvas.new(w: u64, h: u64) -> Canvas {
+    Canvas { w, h, px: Vec.filled<u8>(w * h * 4, 0) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rgb { r: u8, g: u8, b: u8 }
+
+pub const RED: Rgb = Rgb { r: 220, g: 31, b: 58 }
+pub const INK: Rgb = Rgb { r: 10, g: 10, b: 10 }
+pub const PAPER: Rgb = Rgb { r: 242, g: 242, b: 242 }
+
+pub fn Canvas.put(mut c: Canvas, x: u64, y: u64, color: Rgb, alpha: u8) {
+    if x >= c.w || y >= c.h { return }
+    let at = (y * c.w + x) * 4
+    c.px[at] = color.r
+    c.px[at + 1] = color.g
+    c.px[at + 2] = color.b
+    c.px[at + 3] = alpha
+}
+
+/// Fills the pixels whose centers are inside the square of `size` around `(cx, cy)`.
+priv fn dot(mut c: Canvas, cx: f32, cy: f32, size: f32, color: Rgb) {
+    let half = size / 2.0
+    let x0 = round_px(cx - half)
+    let x1 = round_px(cx + half)
+    let y0 = round_px(cy - half)
+    let y1 = round_px(cy + half)
+    for y in y0..y1 {
+        for x in x0..x1 { c.put(x, y, color, 255) }
+    }
+}
+
+pub fn round_px(v: f32) -> u64 { if v > 0.0 { (v + 0.5).to_u64() } else { 0 } }
+
+priv fn lerp(a: f32, b: f32, t: f32) -> u8 { std.f32.clamp(a + (b - a) * t, 0.0, 255.0).to_u8() }
+
+/// Tone `0..=1` as blood: near black, deep red, red, pink, then bone.
+pub fn ramp(v: f32) -> Rgb {
+    if v < 0.45 {
+        let t = v / 0.45
+        return Rgb { r: lerp(70.0, 220.0, t), g: lerp(10.0, 31.0, t), b: lerp(22.0, 58.0, t) }
+    }
+    if v < 0.8 {
+        let t = (v - 0.45) / 0.35
+        return Rgb { r: lerp(220.0, 255.0, t), g: lerp(31.0, 91.0, t), b: lerp(58.0, 118.0, t) }
+    }
+    Rgb { r: 255, g: 233, b: 226 }
+}
+
+/// One halftone dot: a brighter tone is both a hotter color and a bigger square.
+priv fn tone(mut c: Canvas, cx: f32, cy: f32, v: f32, cell: f32) {
+    if v <= 0.02 { return }
+    let t = std.f32.min(v, 1.0)
+    dot(mut c, cx, cy, cell * (0.38 + 0.62 * std.f32.min(1.0, t * 1.9)), ramp(t))
+}
+
+// ---- Covers -------------------------------------------------------------------------------------
+
+/// Decodes a cover into `GRID * GRID` tones, stretched so its 2nd to 98th percentiles fill the range.
+pub fn cover_tones(bytes: [u8]) -> Vec<f32> fails { image.Error } {
+    let src = image.decode(bytes, image.Caps { max_pixels: 16_000_000 })?
+    let small = image.resample(src, GRID.to_u32(), GRID.to_u32(), .Lanczos)?
+    let out = Vec.with_capacity<f32>(GRID * GRID)
+    let counts = Vec.filled<u64>(256, 0)
+    for i in 0..GRID * GRID {
+        let r = sample(small, i * 4)
+        let g = sample(small, i * 4 + 1)
+        let b = sample(small, i * 4 + 2)
+        let y = 0.299 * r + 0.587 * g + 0.114 * b
+        counts[std.f32.clamp(y, 0.0, 255.0).to_u64()] += 1
+        out.push(y)
+    }
+    let lo = percentile(counts, GRID * GRID / 50)
+    let hi = percentile(counts, GRID * GRID - GRID * GRID / 50)
+    let span = std.f32.max(hi - lo, 24.0)
+    for y in mut out {
+        let t = std.f32.clamp((y - lo) / span, 0.0, 1.0)
+        // Lift the shadows a little: the ramp spends its lower half on dark reds.
+        y = 0.05 + 0.92 * std.f32.pow(t, 0.9)
+    }
+    out
+}
+
+priv fn sample(im: image.Image, at: u64) -> f32 { im.pixels[at].to_f32() }
+
+priv fn percentile(counts: Vec<u64>, rank: u64) -> f32 {
+    let seen: u64 = 0
+    for i in 0..counts.len() {
+        seen += counts[i]
+        if seen >= rank { return i.to_f32() }
+    }
+    255.0
+}
+
+/// The cover for a track that has none: a dripping moon.
+pub fn blank_tones() -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(GRID * GRID)
+    let drips = [
+        Drip { x: -0.36, end: 0.42, r: 0.045 },
+        Drip { x: -0.17, end: 0.72, r: 0.06 },
+        Drip { x: 0.03, end: 0.5, r: 0.04 },
+        Drip { x: 0.21, end: 0.84, r: 0.07 },
+        Drip { x: 0.38, end: 0.36, r: 0.04 },
+    ]
+    let n = GRID.to_f32()
+    for y in 0..GRID {
+        for x in 0..GRID {
+            let u = (x.to_f32() + 0.5) / n * 2.0 - 1.0
+            let v = (y.to_f32() + 0.5) / n * 2.0 - 1.0
+            let d = dripping_circle(u, v, 0.0, -0.2, 0.52, drips, 0.1)
+            let ring = std.f32.sin(hypot(u, v + 0.2) * 34.0)
+            out.push(if d < 0.0 { 0.96 } else if d < 0.035 { 0.03 } else {
+                std.f32.max(0.1, 0.5 - 0.16 * (v + 1.0) + 0.07 * ring)
+            })
+        }
+    }
+    out
+}
+
+/// The mean tone of cell `(x, y)` when a cover is divided into `n` by `n` cells.
+priv fn cell_tone(tones: Vec<f32>, n: u64, x: u64, y: u64) -> f32 {
+    let x0 = x * GRID / n
+    let y0 = y * GRID / n
+    let x1 = std.num.max((x + 1) * GRID / n, x0 + 1)
+    let y1 = std.num.max((y + 1) * GRID / n, y0 + 1)
+    let sum: f32 = 0.0
+    for j in y0..y1 {
+        for i in x0..x1 { sum += tones[j * GRID + i] }
+    }
+    sum / ((x1 - x0) * (y1 - y0)).to_f32()
+}
+
+/// Prints tones as a square halftone `side` pixels wide. Cells are a whole number of pixels, or
+/// the gaps between dots would beat against the pixel grid.
+priv fn print_square(tones: Vec<f32>, side: u64, cell: u64) -> Canvas {
+    let c = Canvas.new(side, side)
+    for y in 0..side {
+        for x in 0..side { c.put(x, y, INK, 255) }
+    }
+    let n = (side + cell - 1) / cell
+    for y in 0..n {
+        for x in 0..n {
+            let t = cell_tone(tones, n, x, y)
+            let color = ramp(t)
+            // Always leave a gap when the cell has room for one, so highlights stay a print.
+            let widest = if cell > 3 { cell - 1 } else { cell }
+            let size = std.num.min(std.num.max(round_px(cell.to_f32() * (0.36 + 0.9 * t)), 1), widest)
+            for j in 0..size {
+                for i in 0..size { c.put(x * cell + i, y * cell + j, color, 255) }
+            }
+        }
+    }
+    c
+}
+
+pub fn sleeve(tones: Vec<f32>, scale: f32) -> Canvas {
+    print_square(tones, round_px(SLEEVE_PT * scale), std.num.max(round_px(3.5 * scale), 3))
+}
+
+pub fn thumb(tones: Vec<f32>, scale: f32) -> Canvas {
+    print_square(tones, round_px(THUMB_PT * scale), std.num.max(round_px(scale), 1))
+}
+
+// ---- The record ---------------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct Drip { x: f32, end: f32, r: f32 }
+
+priv fn hypot(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+/// Joins two distances with a fillet of about `k`, which is what makes a drip look liquid.
+priv fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(k - std.f32.abs(a - b), 0.0) / k
+    std.f32.min(a, b) - h * h * k / 4.0
+}
+
+/// Signed distance to a circle with drips running down from its lower edge; negative inside.
+priv fn dripping_circle(x: f32, y: f32, cx: f32, cy: f32, r: f32, drips: [Drip], k: f32) -> f32 {
+    let d = hypot(x - cx, y - cy) - r
+    for p in drips {
+        let across = p.x - cx
+        let top = cy + std.f32.sqrt(std.f32.max(0.0, r * r - across * across)) - p.r
+        let at = std.f32.max(top, std.f32.min(y, p.end))
+        let f = (at - top) / (p.end - top)
+        // Thin at the top, a full bead at the end.
+        d = smooth_min(d, hypot(x - p.x, y - at) - p.r * (0.55 + 0.45 * f * f), k)
+    }
+    d
+}
+
+priv const DISC_R: f32 = 198.0
+priv const DISC_Y: f32 = 212.0
+/// How far left of this picture the record's center is, hidden behind the sleeve.
+priv const DISC_X: f32 = -2.0
+
+/// The record leaning out from behind the sleeve, and the blood running off it. The picture starts
+/// 60 points left of the sleeve's right edge, so the drips below the sleeve are part of it.
+pub fn disc(scale: f32) -> Canvas {
+    let c = Canvas.new(round_px(DISC_W_PT * scale), round_px(DISC_H_PT * scale))
+    let drips = [
+        Drip { x: 16.0, end: 474.0, r: 14.0 },
+        Drip { x: 76.0, end: 448.0, r: 9.0 },
+        Drip { x: 118.0, end: 468.0, r: 13.0 },
+        Drip { x: 156.0, end: 414.0, r: 9.0 },
+    ]
+    let cell: f32 = 3.2
+    let rows = (DISC_H_PT / cell).to_u64()
+    let cols = (DISC_W_PT / cell).to_u64() + 1
+    for j in 0..rows {
+        for i in 0..cols {
+            let shift: f32 = if j % 2 == 0 { 0.25 } else { 0.75 }
+            let x = (i.to_f32() + shift) * cell
+            let y = (j.to_f32() + 0.5) * cell
+            let v = disc_tone(x, y, drips)
+            tone(mut c, x * scale, y * scale, v, cell * scale)
+        }
+    }
+    c
+}
+
+priv fn disc_tone(x: f32, y: f32, drips: [Drip]) -> f32 {
+    let d = dripping_circle(x, y, DISC_X, DISC_Y, DISC_R, drips, 24.0)
+    if d > 0.0 { return 0.0 }
+    let dx = x - DISC_X
+    let dy = y - DISC_Y
+    let r = hypot(dx, dy)
+    if r > DISC_R + 2.0 { return drip_tone(x, y, drips) }
+
+    // Light catches the grooves in two opposite wedges, as it does on real vinyl.
+    let wedge = std.f32.abs(dx * 0.814 - dy * 0.581) / std.f32.max(r, 1.0)
+    let faint = std.f32.abs(dx * 0.732 + dy * 0.682) / std.f32.max(r, 1.0)
+    let groove = 0.72 + 0.28 * std.f32.sin(r * 0.62) + 0.12 * std.f32.sin(r * 0.21)
+    let v = 0.13 + (std.f32.pow(wedge, 18.0) * 0.72 + std.f32.pow(faint, 40.0) * 0.45) * groove
+    for gap in [108.0f32, 136.0, 166.0] {
+        if std.f32.abs(r - gap) < 2.4 { v *= 0.25 }
+    }
+    // A wet rim, brightest where it faces up.
+    let rim = std.f32.max(0.0, 1.0 + d / 18.0)
+    if rim > 0.0 {
+        let facing = std.f32.max(0.0, (dx * 0.6 - dy * 0.8) / std.f32.max(r, 1.0))
+        let sheen = std.f32.max(0.0, 1.0 - std.f32.abs(rim - 0.55) * 2.0)
+        v = v * (1.0 - rim) + rim * 0.26 + sheen * (0.25 + facing * 0.75)
+    }
+    // The sleeve's shadow falls on the record beside it.
+    if y < SLEEVE_PT && x > 60.0 { v *= std.f32.min(1.0, 0.25 + (x - 60.0) / 34.0) }
+    v
+}
+
+priv fn drip_tone(x: f32, y: f32, drips: [Drip]) -> f32 {
+    let near = drips[0]
+    for p in drips {
+        if std.f32.abs(x - p.x) < std.f32.abs(x - near.x) { near = p }
+    }
+    let u = (x - near.x) / near.r
+    let w = (y - near.end) / near.r
+    if hypot(u + 0.35, w + 0.1) < 0.42 { return 1.0 }
+    if std.f32.abs(u + 0.3) < 0.2 && w < 0.0 { return 0.62 }
+    0.36 - 0.16 * u
+}
+
+// ---- Stamps, bars and glyphs --------------------------------------------------------------------
+
+/// A repeatable value in `0..1` for a lattice point.
+@overflow(wrap)
+priv fn hash01(x: u64, seed: u64) -> f32 {
+    let h = (x + seed * 7919) * 0x9E37_79B9_7F4A_7C15
+    h = (h ^ (h >> 29)) * 0xBF58_476D_1CE4_E5B9
+    ((h >> 40) & 0xFFFF).to_f32() / 65535.0
+}
+
+/// Smooth noise in `0..1` along one axis.
+priv fn wobble(at: f32, seed: u64) -> f32 {
+    let i = at.to_u64()
+    let f = at - i.to_f32()
+    let t = f * f * (3.0 - 2.0 * f)
+    let a = hash01(i, seed)
+    a + (hash01(i + 1, seed) - a) * t
+}
+
+/// A red ink stamp whose edges bite inward by up to `bite` points.
+pub fn stamp(w_pt: f32, h_pt: f32, bite: f32, scale: f32, seed: u64) -> Canvas {
+    let c = Canvas.new(round_px(w_pt * scale), round_px(h_pt * scale))
+    let w = c.w.to_f32()
+    let h = c.h.to_f32()
+    let depth = bite * scale
+    let grain = 7.0 * scale
+    for y in 0..c.h {
+        let fy = y.to_f32() + 0.5
+        for x in 0..c.w {
+            let fx = x.to_f32() + 0.5
+            let top = fy - wobble(fx / grain, seed) * depth
+            let bottom = h - fy - wobble(fx / grain, seed + 1) * depth
+            let left = fx - wobble(fy / grain, seed + 2) * depth
+            let right = w - fx - wobble(fy / grain, seed + 3) * depth
+            let inside = std.f32.min(std.f32.min(top, bottom), std.f32.min(left, right))
+            let a = std.f32.clamp(inside + 0.5, 0.0, 1.0)
+            if a > 0.0 { c.put(x, y, RED, (a * 255.0).to_u8()) }
+        }
+    }
+    c
+}
+
+/// Diagonal hatching: blood red for the filled part of a bar, gray for the rest.
+pub fn hatch(w_pt: f32, h_pt: f32, filled: bool, scale: f32) -> Canvas {
+    let c = Canvas.new(round_px(w_pt * scale), round_px(h_pt * scale))
+    let period = 4.0 * scale
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let at = (x + y).to_f32() / period
+            let f = at - std.f32.floor(at)
+            if filled {
+                let hot = Rgb { r: 255, g: 64, b: 87 }
+                let deep = Rgb { r: 165, g: 20, b: 43 }
+                c.put(x, y, if f < 0.25 { hot } else if f < 0.75 { RED } else { deep }, 255)
+            } else if f < 0.3 {
+                c.put(x, y, Rgb { r: 72, g: 72, b: 80 }, 255)
+            }
+        }
+    }
+    c
+}
+
+/// Height in `0..=1` of the loading wave at `x` across it, `t` seconds in. It fades out at both ends.
+pub fn wave(x: f32, t: f32) -> f32 {
+    let swell = std.f32.sin(x * 9.0 - t * 5.0) * 0.6 + std.f32.sin(x * 23.0 + t * 7.0) * 0.4
+    std.f32.clamp(std.f32.abs(swell) * std.f32.sin(x * 3.14159), 0.0, 1.0)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Glyph { Drop, Play, Pause }
+
+/// Signed distance to a glyph in a unit square; negative inside.
+priv fn glyph_distance(g: Glyph, x: f32, y: f32) -> f32 {
+    match g {
+        .Drop => {
+            // A circle, and the cone of its two tangents up to the tip.
+            let dx = std.f32.abs(x - 0.5)
+            let ball = hypot(dx, y - 0.66) - 0.33
+            let side = dx * 0.853 - (y - 0.03) * 0.522
+            let cone = std.f32.max(side, y - 0.49)
+            std.f32.min(ball, cone)
+        }
+        .Play => {
+            let dy = std.f32.abs(y - 0.5)
+            std.f32.max(0.14 - x, (x - 0.92) * 0.54 + dy * 0.842)
+        }
+        .Pause => {
+            let bar = std.f32.abs(std.f32.abs(x - 0.5) - 0.25) - 0.14
+            std.f32.max(bar, std.f32.abs(y - 0.5) - 0.46)
+        }
+    }
+}
+
+/// Draws a glyph `h_pt` tall, cropped equally on both sides to `w_pt`.
+pub fn glyph(g: Glyph, w_pt: f32, h_pt: f32, scale: f32) -> Canvas {
+    let c = Canvas.new(round_px(w_pt * scale), round_px(h_pt * scale))
+    let n = c.h.to_f32()
+    let crop = (n - c.w.to_f32()) / 2.0
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let d = glyph_distance(g, (x.to_f32() + 0.5 + crop) / n, (y.to_f32() + 0.5) / n) * n
+            let a = std.f32.clamp(0.5 - d, 0.0, 1.0)
+            if a > 0.0 { c.put(x, y, RED, (a * 255.0).to_u8()) }
+        }
+    }
+    c
+}
+
+@derive(Copy, Eq, Show)
+pub enum WindowIcon { Minimize, Maximize, Restore, Close }
+
+/// Draws a window control in a square of `pt` points. All four share one box and one stroke width, and
+/// the minimize line sits on the same baseline as the maximize square.
+pub fn window_icon(icon: WindowIcon, pt: f32, scale: f32) -> Canvas {
+    let n = round_px(pt * scale)
+    let c = Canvas.new(n, n)
+    let line = std.num.max(round_px(scale), 1)
+    match icon {
+        .Minimize => fill(mut c, 0, n - line, n, n)
+        .Maximize => outline(mut c, 0, 0, n, n, line)
+        .Restore => {
+            // The front window, and the part of the one behind it that shows.
+            let back = std.num.max(round_px(2.0 * scale), line + 1)
+            outline(mut c, 0, back, n - back, n, line)
+            fill(mut c, back, 0, n, line)
+            fill(mut c, n - line, 0, n, n - back)
+        }
+        .Close => {
+            let side = n.to_f32()
+            let half = 0.6 * scale
+            for y in 0..n {
+                for x in 0..n {
+                    let fx = x.to_f32() + 0.5
+                    let fy = y.to_f32() + 0.5
+                    let d = std.f32.min(std.f32.abs(fx - fy), std.f32.abs(fx + fy - side)) * 0.7071
+                    let a = std.f32.clamp(half + 0.5 - d, 0.0, 1.0)
+                    if a > 0.0 { c.put(x, y, PAPER, (a * 255.0).to_u8()) }
+                }
+            }
+        }
+    }
+    c
+}
+
+priv fn fill(mut c: Canvas, x0: u64, y0: u64, x1: u64, y1: u64) {
+    for y in y0..y1 {
+        for x in x0..x1 { c.put(x, y, PAPER, 255) }
+    }
+}
+
+priv fn outline(mut c: Canvas, x0: u64, y0: u64, x1: u64, y1: u64, line: u64) {
+    fill(mut c, x0, y0, x1, y0 + line)
+    fill(mut c, x0, y1 - line, x1, y1)
+    fill(mut c, x0, y0, x0 + line, y1)
+    fill(mut c, x1 - line, y0, x1, y1)
+}

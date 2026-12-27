@@ -1,0 +1,121 @@
+/// Entry point: reads the command line, opens the window and runs the loop.
+namespace radio_blood
+
+priv struct Args {
+    play: bool = false
+    demo: bool = false
+    tab: Tab = .Now
+    volume: f32 = DEFAULT_VOLUME
+    screenshot: str = ""
+}
+
+/// `--play` forces playback, and `--volume 0-100` and `--history` set the first view.
+/// `--demo` shows sample tracks, and `--screenshot FILE` saves one frame and quits.
+priv fn read_args(argv: Vec<str>) -> Args {
+    let out = Args {}
+    let i: u64 = 0
+    while i < argv.len() {
+        let value = argv.get_cloned(i + 1) ?? ""
+        match argv[i] {
+            "--play" => out.play = true
+            "--demo" => out.demo = true
+            "--history" => out.tab = .History
+            "--volume" => {
+                let parsed: Option<u64> = try std.num.parse_u64(value)
+                out.volume = if parsed is .Some(n) {
+                    std.f32.min(n.to_f32() / 100.0, 1.0)
+                } else { DEFAULT_VOLUME }
+                i += 1
+            }
+            "--screenshot" => { out.screenshot = value; i += 1 }
+            _ => {}
+        }
+        i += 1
+    }
+    out
+}
+
+/// The bundled fonts sit in `assets/` next to the program, or in the project under `blood run`.
+priv fn asset(name: str) -> str needs { Host, std.sys.Fs } {
+    let buffer = Vec.filled<u8>(4096, 0)
+    let n = Host.exe_dir(mut buffer)
+    let dir = std.text.from_utf8_slice(buffer.view_of()[0..n]) ?? "."
+    let beside = "$dir/assets/$name"
+    if std.sys.Fs.exists(beside) ?? false { beside } else { "assets/$name" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Host } { run(read_args(std.os.args())) }
+}
+
+priv fn run(args: Args) -> u8 needs { Host, ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+    let autoplay = !args.demo && args.screenshot.is_empty()
+    let a = App { tab: args.tab, playing: args.play || autoplay, volume: args.volume }
+    let e = Engine { demo: args.demo }
+    if args.demo { a.tracks = demo_tracks(); a.feed = .Ready }
+
+    // A screenshot renders offscreen, so no window appears.
+    let r = if args.screenshot.is_empty() { ui.app.Runner.open<ui.app.Main, Msg>() } else {
+        ui.app.Runner.open_headless<ui.app.Main, Msg>(.Retina2x)
+    }
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    fonts.add(FACE_DISPLAY, asset("fonts/Anton-Regular.ttf"))
+    fonts.add(FACE_TEXT, asset("fonts/IBMPlexMono-Regular.ttf"))
+    fonts.add(FACE_STRONG, asset("fonts/IBMPlexMono-Bold.ttf"), 3)
+    r.set_fonts(move fonts)
+
+    a.shown = !args.screenshot.is_empty()
+    let turns: u64 = 0
+    let framed = false
+    while r.next(
+        mut a,
+        { a, mut sh =>
+            sh.window_with(ui.app.MAIN, "Radio Blood", ui.app.WindowSpec {
+                kind: .Standard {
+                    initial_size: ui.app.Size.new(1200.0, 760.0)
+                    min: .Some(ui.app.Size.new(1000.0, 724.0))
+                    visible: a.shown
+                }
+            })
+            if !a.shown || a.tuning() { sh.every("frame", std.time.millis(33), Msg.Tick) }
+            sh.every("tick", std.time.millis(250), Msg.Tick)
+        },
+        { _, a, mut v => draw(a, mut v) },
+        { mut a, move msg, mut _cmds => update(mut a, msg) },
+    ) {
+        if r.has_open_error(ui.app.MAIN) { return 2 }
+        if args.screenshot.is_empty() {
+            if !framed { framed = Host.configure_window() != 0 }
+            if framed {
+                a.maximized = Host.window_maximized() != 0
+                if a.window_action is .Some(action) {
+                    a.window_action = .None
+                    Host.window_action(match action { .Minimize => 1, .ToggleMaximize => 2, .Close => 3 })
+                }
+            }
+        }
+        let scale: f32 = if r.window(ui.app.MAIN) is .Some(info) { info.scale } else { 1.0 }
+        let _ = r.with_window(ui.app.MAIN) { mut sh => e.step(mut a, mut sh, scale) }
+        r.invalidate(ui.app.MAIN)
+        turns += 1
+        // By now a frame has been drawn at the final size with every picture. Never stay hidden for long.
+        if (framed && turns >= 3) || turns >= 30 { a.shown = true }
+        if !args.screenshot.is_empty() && settled(a, turns) {
+            let saved = false
+            let _ = r.with_window(ui.app.MAIN) { mut sh => saved = sh.screenshot(args.screenshot) }
+            e.close()
+            return if saved { 0 } else { 3 }
+        }
+    }
+    e.close()
+    0
+}
+
+/// Whether every picture has arrived and been drawn, or it has taken too long.
+priv fn settled(a: App, turns: u64) -> bool {
+    if turns > 60 { return true }
+    if turns < 8 || a.tracks.is_empty() || a.sleeve.is_none() { return false }
+    for c in a.covers { if c.thumb.is_none() { return false } }
+    true
+}

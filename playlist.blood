@@ -1,0 +1,116 @@
+/// The playlist feed: what the server sends, and the text we show for it.
+namespace radio_blood
+
+/// One track as the feed describes it. `track_played` is a Unix time in seconds, or zero if unavailable.
+@derive(std.Json, Eq)
+pub struct Track {
+    track_artist: str
+    track_title: str
+    track_image: str
+    track_played: i64
+}
+
+@derive(std.Json)
+priv struct Feed {
+    success: bool
+    result: Vec<Track>
+}
+
+@derive(Copy)
+pub struct BadFeed {}
+
+/// Parses a playlist response. The newest track comes first, whatever order the server used.
+pub fn parse_playlist(body: [u8]) -> Vec<Track> fails { BadFeed } {
+    let feed = try {
+        std.json.decode<Feed>(std.text.from_utf8_slice(body)?)?
+    } catch { _ => fail BadFeed {} }
+    if !feed.success || feed.result.is_empty() { fail BadFeed {} }
+    let tracks = move feed.result
+    tracks.sort_by { a, b => b.track_played.cmp(a.track_played) }
+    tracks
+}
+
+/// The station's public page includes an ordered playlist without timestamps.
+pub fn parse_station_page(body: [u8]) -> Vec<Track> fails { BadFeed } {
+    let page = std.text.from_utf8_slice(body) ?? fail BadFeed {}
+    let current = html_field(page, "<div data-playlist-current-song", "</div>") ?? fail BadFeed {}
+    let first = station_track(current) ?? fail BadFeed {}
+    let tracks: Vec<Track> = [move first]
+    let history = html_field(page, "<ul data-playlist-previous-songs", "</ul>") ?? ""
+    for row in history.split("</li>") {
+        if tracks.len() >= 10 { break }
+        if station_track(row) is .Some(track) { tracks.push(move track) }
+    }
+    tracks
+}
+
+priv fn html_field(html: str, open: str, close: str) -> str fails { BadFeed } {
+    let start = std.text.split_once(html, open) ?? fail BadFeed {}
+    let field = std.text.split_once(start.after, close) ?? fail BadFeed {}
+    move field.before
+}
+
+priv fn station_track(html: str) -> Option<Track> {
+    let .Ok(title) = try html_field(html, "class=\"playlist__song-name\">", "</span>") else { return .None }
+    let .Ok(artist) = try html_field(html, "class=\"playlist__artist-name\">", "</span>") else { return .None }
+    if title.is_empty() || artist.is_empty() { return .None }
+    let art = html_field(html, "class=\"playlist__img\" src=\"", "\"") ?? ""
+    .Some(Track {
+        track_title: html_text(title)
+        track_artist: html_text(artist)
+        track_image: if std.text.starts_with(art, "https://coverart.instant.audio/") { art.clone() } else { "" }
+        track_played: 0
+    })
+}
+
+priv fn html_text(s: str) -> str {
+    let result = std.text.Builder.new()
+    let chunks = s.split("&")
+    for i in 0..chunks.len() {
+        if i == 0 { result.push_str(chunks[i]); continue }
+        if (try std.text.split_once(chunks[i], ";")) is .Ok(entity) {
+            let scalar: u64 = match entity.before {
+                "amp" => 38,
+                "quot" => 34,
+                "apos" => 39,
+                "lt" => 60,
+                "gt" => 62,
+                "nbsp" => 160,
+                _ => {
+                    let name = entity.before
+                    if std.text.starts_with(name, "#x") || std.text.starts_with(name, "#X") {
+                        std.num.parse_u64_radix(name[2..name.len()], 16) ?? 0
+                    } else if std.text.starts_with(name, "#") {
+                        std.num.parse_u64(name[1..name.len()]) ?? 0
+                    } else { 0 }
+                }
+            }
+            if scalar > 0 && scalar <= 0x10ffff && !(scalar >= 0xd800 && scalar <= 0xdfff) {
+                let _ = result.push_scalar(scalar.to_u32())
+                result.push_str(entity.after)
+                continue
+            }
+        }
+        result.push_str("&")
+        result.push_str(chunks[i])
+    }
+    result.finish()
+}
+
+/// Seconds as `m:ss`, or `h:mm:ss` from one hour. Negative values, from a clock that's slightly
+/// behind the server's, read as zero.
+pub fn elapsed_text(seconds: i64) -> str {
+    let s: u64 = if seconds > 0 { seconds.to_u64() } else { 0 }
+    let h = s / 3600
+    let m = (s / 60) % 60
+    if h > 0 { "$h:${two(m)}:${two(s % 60)}" } else { "$m:${two(s % 60)}" }
+}
+
+/// A Unix time as `hh:mm`, `offset` seconds east of UTC.
+pub fn clock_text(unix: i64, offset: i64) -> str {
+    let day: i64 = 86_400
+    let s = (((unix + offset) % day + day) % day).to_u64()
+    "${two(s / 3600)}:${two((s / 60) % 60)}"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

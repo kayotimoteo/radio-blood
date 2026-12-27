@@ -1,0 +1,83 @@
+namespace radio_blood
+
+priv fn alpha_at(c: Canvas, x: u64, y: u64) -> u8 { c.px[(y * c.w + x) * 4 + 3] }
+
+test "the tone ramp runs from dark red to bone" {
+    assert ramp(0.0) == Rgb { r: 70, g: 10, b: 22 }
+    assert ramp(0.45) == RED
+    assert ramp(1.0) == Rgb { r: 255, g: 233, b: 226 }
+}
+
+test "a cover survives decoding and keeps its light and dark sides" {
+    // Left half black, right half white.
+    let px = Vec.with_capacity<u8>(64 * 64 * 4)
+    for _y in 0..64 {
+        for x in 0..64 {
+            let v: u8 = if x < 32 { 0 } else { 255 }
+            px.push(v)
+            px.push(v)
+            px.push(v)
+            px.push(255)
+        }
+    }
+    let png = image.png_encode(image.Image { w: 64, h: 64, pixels: move px })?
+    let tones = cover_tones(png.view_of())?
+    assert tones.len() == GRID * GRID
+    assert tones[GRID * 60 + 10] < 0.1
+    assert tones[GRID * 60 + 110] > 0.9
+}
+
+test "bytes that aren't an image are refused" {
+    let junk = std.bytes.of_str("<!doctype html>")
+    assert (try cover_tones(junk.view_of())).is_err()
+}
+
+test "sleeves and thumbnails are opaque and match the display scale" {
+    let tones = blank_tones()
+    let one = thumb(tones, 1.0)
+    let two = thumb(tones, 2.0)
+    assert one.w == 36 && two.w == 72
+    let big = sleeve(tones, 1.5)
+    assert big.w == 630 && alpha_at(big, 629, 629) == 255
+    assert alpha_at(one, 0, 0) == 255 && alpha_at(two, 71, 71) == 255
+}
+
+test "the record leaves its corners clear and drips below the sleeve" {
+    let c = disc(1.0)
+    assert alpha_at(c, 195, 2) == 0
+    let wet: u64 = 0
+    for y in 430..470 {
+        for x in 0..c.w { if alpha_at(c, x, y) > 0 { wet += 1 } }
+    }
+    assert wet > 100
+}
+
+test "glyphs are solid in the middle and clear at the corners" {
+    let play = glyph(.Play, 20.0, 20.0, 2.0)
+    assert alpha_at(play, 16, 20) == 255 && alpha_at(play, 39, 0) == 0
+    let pause = glyph(.Pause, 20.0, 20.0, 2.0)
+    assert alpha_at(pause, 20, 20) == 0 && alpha_at(pause, 10, 20) == 255
+    let drop = glyph(.Drop, 20.0, 20.0, 2.0)
+    assert alpha_at(drop, 20, 26) == 255 && alpha_at(drop, 2, 2) == 0
+}
+
+test "window icons share a box, and the minimize line sits on the maximize square's baseline" {
+    let min = window_icon(.Minimize, 10.0, 1.0)
+    assert alpha_at(min, 0, 9) == 255 && alpha_at(min, 9, 9) == 255 && alpha_at(min, 5, 8) == 0
+    let max = window_icon(.Maximize, 10.0, 1.0)
+    assert alpha_at(max, 0, 0) == 255 && alpha_at(max, 9, 9) == 255 && alpha_at(max, 5, 5) == 0
+    let restore = window_icon(.Restore, 10.0, 1.0)
+    assert alpha_at(restore, 0, 0) == 0 && alpha_at(restore, 9, 0) == 255 && alpha_at(restore, 0, 9) == 255
+    let close = window_icon(.Close, 10.0, 2.0)
+    assert close.w == 20 && alpha_at(close, 0, 0) == 255 && alpha_at(close, 19, 0) == 255
+    assert alpha_at(close, 10, 2) == 0
+}
+test "the loading wave stays in range, moves, and fades out at both ends" {
+    for i in 0..30 {
+        let x = i.to_f32() / 29.0
+        let h = wave(x, 1.3)
+        assert h >= 0.0 && h <= 1.0
+    }
+    assert wave(0.0, 1.3) < 0.01 && wave(1.0, 1.3) < 0.01
+    assert wave(0.5, 0.0) != wave(0.5, 0.3)
+}

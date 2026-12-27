@@ -1,0 +1,22 @@
+namespace radio_blood
+
+test "asking for sound and hearing it are different things" {
+    let a = App {}
+    assert a.status() == "Paused"
+    update(mut a, .TogglePlay)
+    assert a.playing && a.status() == "Connecting…"
+    a.audio = .Playing
+    assert a.status() == "Live"
+    a.audio = .Buffering
+    assert a.status() == "Buffering…"
+    a.audio = .Failed
+    assert a.status() == "Reconnecting…"
+}
+
+test "mute keeps the volume, and moving the slider unmutes" {
+    let a = App { volume: 0.4 }
+    update(mut a, .ToggleMute)
+    assert a.loudness() == 0.0 && a.volume == 0.4
+    update(mut a, .Volume(1.7))
+    assert !a.muted && a.loudness() == 1.0
+}

@@ -1,0 +1,58 @@
+/// The native services the player needs, implemented in `native/host_win.c`.
+namespace radio_blood
+
+/// The live stream, HE-AAC at 128 kbit/s.
+pub const STREAM_URL: str = "https://27433.live.streamtheworld.com/RADIO_KISSFM_ADP_SC"
+/// The last ten tracks, newest first.
+pub const PLAYLIST_URL: str = "https://api.instant.audio/data/playlist/8/kiss"
+priv const STATION_PAGE: str = "https://radiosaovivo.net/kiss/"
+
+pub extern service Host {
+    fn configure_window() -> i32 = "radio_configure_window";
+    fn window_maximized() -> i32 = "radio_window_maximized";
+    fn window_action(action: i32) = "radio_window_action";
+    fn http_begin(url: [u8]) -> i32 = "radio_http_begin";
+    fn http_poll(slot: i32) -> i64 = "radio_http_poll";
+    fn http_take(slot: i32, mut out: [u8]) -> u64 = "radio_http_take";
+    fn audio_play(url: [u8], volume: f32) -> i32 = "radio_audio_play";
+    fn audio_stop() = "radio_audio_stop";
+    fn audio_set_volume(volume: f32) = "radio_audio_set_volume";
+    fn audio_state() -> u32 = "radio_audio_state";
+    fn exe_dir(mut out: [u8]) -> u64 = "radio_exe_dir";
+}
+
+/// The result of one look at a request.
+pub enum Fetch {
+    Pending
+    Failed
+    Done(Vec<u8>)
+}
+
+/// Starts a GET request. `.None` means the URL was refused or too many requests are in flight.
+pub fn fetch_begin(url: str) -> Option<i32> needs { Host } {
+    let bytes = std.bytes.of_str(url)
+    let slot = Host.http_begin(bytes.view_of())
+    if slot < 0 { .None } else { .Some(slot) }
+}
+
+/// Checks a request without blocking. Anything but `.Pending` also frees its slot.
+pub fn fetch_poll(slot: i32) -> Fetch needs { Host } {
+    let n = Host.http_poll(slot)
+    if n == -1 { return .Pending }
+    let body = Vec.filled<u8>(if n > 0 { n.to_u64() } else { 0 }, 0)
+    let got = Host.http_take(slot, mut body)
+    if n < 0 || got != n.to_u64() { .Failed } else { .Done(move body) }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Audio { Stopped, Connecting, Playing, Buffering, Failed }
+
+pub fn audio_state() -> Audio needs { Host } {
+    match Host.audio_state() {
+        1 => .Connecting
+        2 => .Playing
+        3 => .Failed
+        4 => .Buffering
+        _ => .Stopped
+    }
+}

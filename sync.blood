@@ -1,0 +1,237 @@
+/// The outside world: keeps the stream, the playlist and the artwork in step with `App`.
+/// `Engine.step` runs between frames on the UI thread and never blocks.
+namespace radio_blood
+
+priv const SECOND: u64 = 1_000_000_000
+priv const FEED_EVERY: u64 = 60 * SECOND
+priv const FEED_RETRY: u64 = 10 * SECOND
+priv const AUDIO_RETRY: u64 = 2 * SECOND
+/// How long the stream may take to start before we try again.
+priv const AUDIO_PATIENCE: u64 = 15 * SECOND
+
+pub struct Engine {
+    demo: bool = false
+    started_at: u64 = 0
+    /// Whether a player is open, and since when.
+    open: bool = false
+    opened_at: u64 = 0
+    retry_at: u64 = 0
+    loudness: f32 = -1.0
+    feed_job: Option<i32> = .None
+    feed_at: u64 = 0
+    /// Whether the feed just failed, so the station page is asked instead.
+    feed_from_page: bool = false
+    /// Display scale the uploaded pictures were drawn for; 0 before the first upload.
+    scale: f32 = 0.0
+    /// Which cover `App.sleeve` shows, and whether its artwork had arrived.
+    sleeve_url: str = ""
+    sleeve_set: bool = false
+}
+
+pub fn Engine.step(mut e: Engine, mut a: App, mut sh: ui.Window, scale: f32) needs { Host, ui.WindowHost, std.sys.Clock } {
+    let mono = std.sys.Clock.now()
+    let wall = std.sys.Clock.wall()
+    a.now = wall.ns / 1_000_000_000
+    a.zone = std.sys.Clock.zone_offset(wall) ?? 0
+    if e.started_at == 0 { e.started_at = mono }
+    a.pulse = ((mono - e.started_at) / 1_000_000).to_f32() / 1000.0
+    e.sync_audio(mut a, mono)
+    if e.demo { a.now = DEMO_NOW } else { e.sync_feed(mut a, mono) }
+    sync_covers(mut a)
+    e.sync_pictures(mut a, mut sh, scale)
+}
+
+priv fn Engine.sync_audio(mut e: Engine, mut a: App, mono: u64) needs { Host } {
+    if !a.playing {
+        // Closing the stream, instead of pausing it, means Play always rejoins the live broadcast.
+        if e.open { Host.audio_stop(); e.open = false }
+        e.retry_at = 0
+        a.audio = .Stopped
+        return
+    }
+    if !e.open {
+        if mono < e.retry_at { return }
+        let url = std.bytes.of_str(STREAM_URL)
+        let _ = Host.audio_play(url.view_of(), a.loudness())
+        e.open = true
+        e.opened_at = mono
+        e.loudness = a.loudness()
+    }
+    let state = audio_state()
+    let stuck = state is .Connecting && mono - e.opened_at > AUDIO_PATIENCE
+    if state is .Failed || stuck {
+        Host.audio_stop()
+        e.open = false
+        e.retry_at = mono + AUDIO_RETRY
+        a.audio = .Failed
+        return
+    }
+    a.audio = state
+    if e.loudness != a.loudness() {
+        e.loudness = a.loudness()
+        Host.audio_set_volume(e.loudness)
+    }
+}
+
+priv fn Engine.sync_feed(mut e: Engine, mut a: App, mono: u64) needs { Host } {
+    let .Some(job) = e.feed_job else {
+        if mono >= e.feed_at {
+            // Both sources sit behind a cache that serves old playlists. One URL per minute gets a fresh one.
+            let source = if e.feed_from_page { STATION_PAGE } else { PLAYLIST_URL }
+            let url = "$source?minute=${a.now / 60}"
+            e.feed_job = fetch_begin(url)
+            e.feed_at = mono + (if e.feed_job is .None { FEED_RETRY } else { FEED_EVERY })
+        }
+        return
+    }
+    let tracks: Vec<Track> = match fetch_poll(job) {
+        .Pending => { return }
+        .Done(body) => {
+            if e.feed_from_page { parse_station_page(body.view_of()) ?? [] } else { parse_playlist(body.view_of()) ?? [] }
+        }
+        .Failed => []
+    }
+    e.feed_job = .None
+    if !tracks.is_empty() {
+        a.tracks = move tracks
+        a.feed = .Ready
+        // The page has no timestamps, so the next refresh tries the feed again.
+        e.feed_from_page = false
+    } else if !e.feed_from_page {
+        e.feed_from_page = true
+        e.feed_at = mono
+    } else {
+        a.feed = .Offline
+        e.feed_from_page = false
+        e.feed_at = mono + FEED_RETRY
+    }
+}
+
+/// Starts missing downloads and decodes finished ones. Covers that can't be loaded stay blank.
+priv fn sync_covers(mut a: App) needs { Host } {
+    for t in a.tracks {
+        let known = false
+        for c in a.covers { if c.url == t.track_image { known = true } }
+        if known { continue }
+        if t.track_image.is_empty() {
+            a.covers.push(Cover { url: "" })
+        } else if fetch_begin(t.track_image) is .Some(job) {
+            a.covers.push(Cover { url: t.track_image.clone(), job: .Some(job) })
+        }
+        // With no free slot, the next step tries again.
+    }
+    for i in 0..a.covers.len() {
+        let .Some(job) = a.covers[i].job else { continue }
+        match fetch_poll(job) {
+            .Pending => {}
+            .Failed => a.covers[i].job = .None
+            .Done(body) => {
+                a.covers[i].job = .None
+                a.covers[i].tones = cover_tones(body.view_of()) ?? []
+            }
+        }
+    }
+}
+
+priv fn upload(mut sh: ui.Window, old: ui.ImageId, c: Canvas) -> ui.ImageId needs { ui.WindowHost } {
+    sh.replace_image(old, c.px.view_of(), c.w, c.h)
+}
+
+priv fn Engine.sync_pictures(mut e: Engine, mut a: App, mut sh: ui.Window, scale: f32) needs { ui.WindowHost } {
+    let rescaled = e.scale != scale
+    if rescaled {
+        e.scale = scale
+        e.sleeve_set = false
+        let p = a.pics
+        a.pics = Pics {
+            disc: upload(mut sh, p.disc, disc(scale))
+            drop: upload(mut sh, p.drop, glyph(.Drop, DROP_W_PT, DROP_H_PT, scale))
+            play: upload(mut sh, p.play, glyph(.Play, GLYPH_PT, GLYPH_PT, scale))
+            pause: upload(mut sh, p.pause, glyph(.Pause, GLYPH_PT, GLYPH_PT, scale))
+            win_minimize: upload(mut sh, p.win_minimize, window_icon(.Minimize, WINDOW_ICON_PT, scale))
+            win_maximize: upload(mut sh, p.win_maximize, window_icon(.Maximize, WINDOW_ICON_PT, scale))
+            win_restore: upload(mut sh, p.win_restore, window_icon(.Restore, WINDOW_ICON_PT, scale))
+            win_close: upload(mut sh, p.win_close, window_icon(.Close, WINDOW_ICON_PT, scale))
+            stamp_wide: upload(mut sh, p.stamp_wide, stamp(STAMP_WIDE_PT, STAMP_H_PT, 2.6, scale, 7))
+            stamp_small: upload(mut sh, p.stamp_small, stamp(STAMP_SMALL_PT, STAMP_H_PT, 2.6, scale, 19))
+            bar_full: upload(mut sh, p.bar_full, hatch(BAR_PT, BAR_H_PT, true, scale))
+            bar_empty: upload(mut sh, p.bar_empty, hatch(BAR_PT, BAR_H_PT, false, scale))
+        }
+    }
+
+    // Forget artwork for tracks that left the playlist.
+    let i: u64 = 0
+    while i < a.covers.len() {
+        let used = a.covers[i].job.is_some()
+        for t in a.tracks { if t.track_image == a.covers[i].url { used = true } }
+        if used { i += 1; continue }
+        sh.release_image(a.covers[i].thumb)
+        let _ = a.covers.swap_remove(i) ?? Cover { url: "" }
+    }
+
+    for i in 0..a.covers.len() {
+        if a.covers[i].job.is_some() { continue }
+        if a.covers[i].thumb.is_none() || rescaled {
+            let old = a.covers[i].thumb
+            let pic = if a.covers[i].tones.is_empty() { thumb(blank_tones(), scale) } else { thumb(a.covers[i].tones, scale) }
+            a.covers[i].thumb = upload(mut sh, old, pic)
+        }
+    }
+
+    if a.tracks.is_empty() {
+        if !e.sleeve_set {
+            a.sleeve = upload(mut sh, a.sleeve, sleeve(blank_tones(), scale))
+            e.sleeve_url = ""
+            e.sleeve_set = true
+        }
+        return
+    }
+    let url = a.tracks[0].track_image.clone()
+    if e.sleeve_set && e.sleeve_url == url { return }
+    for i in 0..a.covers.len() {
+        // The previous sleeve stays up until the new one is ready.
+        if a.covers[i].url != url || a.covers[i].job.is_some() { continue }
+        let pic = if a.covers[i].tones.is_empty() { sleeve(blank_tones(), scale) } else { sleeve(a.covers[i].tones, scale) }
+        a.sleeve = upload(mut sh, a.sleeve, pic)
+        e.sleeve_url = url.clone()
+        e.sleeve_set = true
+    }
+}
+
+/// Stops the stream before the window goes away.
+pub fn Engine.close(mut e: Engine) needs { Host } {
+    if e.open { Host.audio_stop(); e.open = false }
+}
+
+// ---- Demo data ----------------------------------------------------------------------------------
+
+/// 2026-12-27 21:39:07 UTC.
+priv const DEMO_NOW: i64 = 1_798_407_547
+
+priv struct Sample { artist: str, title: str, ago: i64 }
+
+/// Sample tracks for `--demo`, with no artwork, so screenshots are free of third-party covers.
+pub fn demo_tracks() -> Vec<Track> {
+    let rows = [
+        Sample { artist: "U2", title: "Sunday Bloody Sunday", ago: 167 },
+        Sample { artist: "Black Sabbath", title: "Paranoid", ago: 335 },
+        Sample { artist: "Pink Floyd", title: "Comfortably Numb", ago: 717 },
+        Sample { artist: "AC/DC", title: "Back in Black", ago: 972 },
+        Sample { artist: "Legião Urbana", title: "Que País É Este", ago: 1149 },
+        Sample { artist: "Led Zeppelin", title: "Whole Lotta Love", ago: 1482 },
+        Sample { artist: "Queen & David Bowie", title: "Under Pressure", ago: 1730 },
+        Sample { artist: "Guns N' Roses", title: "Sweet Child O' Mine", ago: 2086 },
+        Sample { artist: "Till Lindemann", title: "Übers Meer", ago: 2310 },
+        Sample { artist: "Rush", title: "Tom Sawyer", ago: 2584 },
+    ]
+    let out: Vec<Track> = []
+    for row in rows {
+        out.push(Track {
+            track_artist: row.artist.clone()
+            track_title: row.title.clone()
+            track_image: ""
+            track_played: DEMO_NOW - row.ago
+        })
+    }
+    out
+}

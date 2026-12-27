@@ -1,0 +1,24 @@
+/// Radio Blood: a native desktop player for KISS FM 92.5 (São Paulo).
+///
+/// Everything you see and hear is driven from Blood. `native/host_win.c` is the one C file: a thin
+/// bridge to Media Foundation (audio) and WinHTTP (network), which have no flat Blood binding yet.
+Package {
+    name: "radio_blood"
+    version: "0.1.0"
+    entry: "radio_blood.main"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["radio_*"]
+        windows: Link {
+            c_sources: ["native/host_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+            libs: ["mfplay", "mfplat", "mfuuid", "winhttp", "ole32", "user32", "comctl32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}
