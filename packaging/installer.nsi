@@ -1,5 +1,8 @@
 Unicode true
 
+; makensis starts in this folder. The paths below are relative to the project root.
+!cd ".."
+
 !include "MUI2.nsh"
 !include "x64.nsh"
 !searchparse /file "package.blood" '    version: "' APP_VERSION '"'
@@ -12,8 +15,8 @@ InstallDir "$LOCALAPPDATA\Programs\Radio Blood"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-!define MUI_ICON "native\radio-blood.ico"
-!define MUI_UNICON "native\radio-blood.ico"
+!define MUI_ICON "packaging\radio-blood.ico"
+!define MUI_UNICON "packaging\radio-blood.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\radio-blood.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !insertmacro MUI_PAGE_INSTFILES
