@@ -2,7 +2,7 @@
 namespace radio_blood
 
 /// The live stream, HE-AAC at 128 kbit/s.
-pub const STREAM_URL: str = "https://27433.live.streamtheworld.com/RADIO_KISSFM_ADP_SC"
+pub const STREAM_URL: str = "https://14073.live.streamtheworld.com/RADIO_KISSFM_ADP.aac"
 /// The last ten tracks, newest first.
 pub const PLAYLIST_URL: str = "https://api.instant.audio/data/playlist/8/kiss"
 priv const STATION_PAGE: str = "https://radiosaovivo.net/kiss/"
