@@ -16,6 +16,7 @@ try {
     & ./packaging/embed-icon.ps1 dist/radio-blood.exe packaging/radio-blood.ico
     Copy-Item assets dist -Recurse -Force
     Copy-Item LICENSE dist -Force
+    Copy-Item packaging/licenses dist -Recurse -Force
     Write-Host 'Built dist/radio-blood.exe'
     if ($Installer) {
         & $makensis.Source /V2 packaging/installer.nsi

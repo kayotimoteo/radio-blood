@@ -125,9 +125,14 @@ Only Windows is supported. A port needs its own version of `native/host_win.c`.
 
 ## License and credits
 
-The code is under the [MIT License](LICENSE). The bundled fonts,
+The Radio Blood code is under the [MIT License](LICENSE). The bundled fonts,
 [Anton](assets/fonts/Anton-OFL.txt) and [IBM Plex Mono](assets/fonts/IBMPlexMono-OFL.txt), are under
 the SIL Open Font License.
+
+The Windows installer and portable build include the [Blood MIT license](packaging/licenses/blood/LICENSE),
+[Blood third-party notices](packaging/licenses/blood/THIRD-PARTY-NOTICES.md), and
+[Unicode license](packaging/licenses/blood/UNICODE-LICENSE.txt) under `licenses/blood/`.
+These files come from the [Blood revision pinned in the package lock](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af).
 
 This is an unofficial fan project, not affiliated with or endorsed by KISS FM or instant.audio, which
 provides the playlist. The station's name, the broadcast and the album covers belong to their
