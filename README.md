@@ -32,8 +32,14 @@ The portable build loads its fonts from `dist/assets`.
 
 ### Windows installer
 
-With [NSIS](https://nsis.sourceforge.io/Download) available, build the app as above and run
-`makensis packaging/installer.nsi`. Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
+Install [NSIS](https://nsis.sourceforge.io/Download), then build the app and its installer in one step:
+
+```powershell
+winget install NSIS.NSIS
+powershell -ExecutionPolicy Bypass -File build.ps1 -Installer
+```
+
+Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
 Setup installs for the current Windows user and adds a Start menu shortcut. Remove it from
 **Settings → Apps**.
 

@@ -18,7 +18,6 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "packaging\radio-blood.ico"
 !define MUI_UNICON "packaging\radio-blood.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\radio-blood.exe"
-!define MUI_FINISHPAGE_RUN_NOTCHECKED
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
