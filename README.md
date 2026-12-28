@@ -40,7 +40,7 @@ winget install NSIS.NSIS
 powershell -ExecutionPolicy Bypass -File build.ps1 -Installer
 ```
 
-Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
+Share `dist/radio-blood-windows-x64-setup.exe` to distribute the app as a single file.
 Setup installs for the current Windows user and adds a Start menu shortcut. Remove it from
 **Settings → Apps**.
 

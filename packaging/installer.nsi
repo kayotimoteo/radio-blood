@@ -10,7 +10,7 @@ Unicode true
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Radio Blood"
 
 Name "Radio Blood"
-OutFile "dist\Radio-Blood-Setup.exe"
+OutFile "dist\radio-blood-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Radio Blood"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma

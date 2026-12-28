@@ -1,5 +1,5 @@
 # Builds dist/radio-blood.exe and puts the fonts it needs next to it.
-# With -Installer, also builds dist/Radio-Blood-Setup.exe. That needs NSIS.
+# With -Installer, also builds dist/radio-blood-windows-x64-setup.exe. That needs NSIS.
 param([switch]$Installer)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
@@ -20,7 +20,7 @@ try {
     if ($Installer) {
         & $makensis.Source /V2 packaging/installer.nsi
         if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
-        Write-Host 'Built dist/Radio-Blood-Setup.exe'
+        Write-Host 'Built dist/radio-blood-windows-x64-setup.exe'
     }
 } finally {
     Pop-Location
