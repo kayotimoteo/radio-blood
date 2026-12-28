@@ -1,0 +1,50 @@
+namespace radio_blood
+
+priv fn red_at(c: Canvas, x: u64, y: u64) -> u8 { c.px[(y * c.w + x) * 4] }
+
+test "sound fills the tank, waiting swirls less blood, and pausing empties it" {
+    let t = Tank.new()
+    assert t.at_rest()
+    t.settle(.Swirl, .None)
+    let swirl = level(t)
+    assert swirl > 0.2 && swirl < 0.5
+    t.settle(.Full, .None)
+    assert level(t) == 1.0 && !t.at_rest()
+    t.settle(.Empty, .None)
+    assert level(t) == 0.0 && t.at_rest()
+}
+
+test "an empty tank wells up under the pointer and drains when it leaves" {
+    let t = Tank.new()
+    t.settle(.Empty, .Some(Spot { x: 30.0, y: 40.0 }))
+    assert level(t) > 0.1 && !t.at_rest()
+    t.settle(.Empty, .None)
+    assert t.at_rest()
+}
+
+test "a shaken tank keeps its blood inside the glass" {
+    let t = Tank.new()
+    t.settle(.Full, .None)
+    for i in 0..120 {
+        let x: f32 = if i % 2 == 0 { 0.0 } else { TANK_W }
+        // Includes stalls much longer than a frame.
+        t.advance(.Full, .Some(Spot { x, y: 60.0 }), if i % 10 == 0 { 3.0 } else { 0.016 })
+    }
+    assert level(t) == 1.0
+    let c = t.paint(1.0)
+    let below = (TANK_SPILL + TANK_H + 4.0).to_u64()
+    for x in 0..c.w { assert c.px[(below * c.w + x) * 4 + 3] == 0 }
+}
+
+test "the picture shows a full tank as red and an empty one as dark, at any scale" {
+    for scale in [1.0f32, 1.5, 2.0] {
+        let t = Tank.new()
+        let empty = t.paint(scale)
+        assert empty.w == round_px(TANK_W * scale)
+        let x = round_px(20.0 * scale)
+        let y = round_px((TANK_SPILL + 60.0) * scale)
+        assert red_at(empty, x, y) < 20
+        t.settle(.Full, .None)
+        assert red_at(t.paint(scale), x, y) > 50
+    }
+}

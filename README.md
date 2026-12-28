@@ -10,8 +10,9 @@ reprinted in red halftone, with a dripping record behind the sleeve.
 
 ![The History tab: recent songs with times, covers and artists](docs/history.png)
 
-These screenshots use `--demo`, which shows sample songs and a generated cover. With live data you
-see the real album art.
+These screenshots use `--demo --play --cover FILE`, which shows sample songs and one real cover, from U2's
+"Sunday Bloody Sunday" single. The other songs have a generated cover. With live data you see the real
+album art.
 
 ## Build
 
@@ -32,8 +33,14 @@ The portable build loads its fonts from `dist/assets`.
 
 ### Windows installer
 
-With [NSIS](https://nsis.sourceforge.io/Download) available, build the app as above and run
-`makensis packaging/installer.nsi`. Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
+Install [NSIS](https://nsis.sourceforge.io/Download), then build the app and its installer in one step:
+
+```powershell
+winget install NSIS.NSIS
+powershell -ExecutionPolicy Bypass -File build.ps1 -Installer
+```
+
+Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
 Setup installs for the current Windows user and adds a Start menu shortcut. Remove it from
 **Settings → Apps**.
 
@@ -49,12 +56,17 @@ always takes you back to what is on air now.
 | `Up` / `Down` | Volume |
 | `1` / `2` | Now Playing / History |
 
+The play button is a tank of blood. It fills up while the radio plays, swirls while it connects or
+buffers, and runs out when you pause. Move the pointer over it to stir. If animations are turned off in
+Windows, the blood stays still.
+
 | Option | Effect |
 | --- | --- |
-| `--play` | Start the stream even with `--demo` or `--screenshot` |
+| `--play` | Start the stream even with `--demo`. With `--screenshot`, only show the player as playing |
 | `--volume N` | Start at volume `N`, from 0 to 100 (default 30) |
 | `--history` | Open on the History tab |
 | `--demo` | Show sample songs instead of loading the playlist |
+| `--cover FILE` | With `--demo`, use an image from disk as the first song's cover |
 | `--screenshot FILE` | Save one frame as a PNG and quit, without opening a window |
 
 ## How it works
@@ -67,6 +79,7 @@ always takes you back to what is on air now.
 | `src/sync.blood` | Keeps audio, playlist and covers in step with the state |
 | `src/playlist.blood` | Parses the playlist and formats times |
 | `src/art.blood` | Draws the halftone sleeve, the record, stamps and icons |
+| `src/fluid.blood` | Simulates and draws the blood in the play button |
 | `src/host.blood` | Blood's side of the native bridge, and the station URLs |
 | `native/host_win.c` | Media Foundation for audio, WinHTTP for downloads |
 
@@ -118,4 +131,5 @@ the SIL Open Font License.
 
 This is an unofficial fan project, not affiliated with or endorsed by KISS FM or instant.audio, which
 provides the playlist. The station's name, the broadcast and the album covers belong to their
-owners. This repository contains no covers, logos or audio.
+owners. The U2 cover appears only as a halftone print in the screenshots. This repository contains no
+original covers, logos or audio.

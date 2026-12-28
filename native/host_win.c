@@ -96,6 +96,14 @@ void radio_window_action(int32_t action) {
     }
 }
 
+// 0 while minimized, 1 when the user turned animations off in Windows, 2 otherwise.
+uint32_t radio_motion(void) {
+    if (g_window && IsIconic(g_window)) return 0;
+    BOOL animate = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+    return animate ? 2 : 1;
+}
+
 // ---------------------------------------------------------------------------------------------
 // HTTP: a fixed table of one-shot GET requests, each on its own thread.
 // ---------------------------------------------------------------------------------------------

@@ -17,7 +17,10 @@ pub const FACE_STRONG: u8 = 18
 
 priv const EDGE: f32 = 56.0
 priv const STAGE_W: f32 = 560.0
-priv const POSTER: ui.Box = ui.Box { h: .Fill, gap: 32.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }
+priv const STAGE_GAP: f32 = 32.0
+/// Past these sizes the poster stops growing and stays in the middle of the window.
+priv const POSTER_MAX_W: f32 = 1240.0
+priv const TITLE_MAX_H: f32 = 400.0
 priv const WINDOW_BUTTON_W: f32 = 36.0
 /// Puts the close icon, not its invisible button, on the page's right margin.
 priv const WINDOW_EDGE: f32 = EDGE - (WINDOW_BUTTON_W - WINDOW_ICON_PT) / 2.0
@@ -126,7 +129,7 @@ priv fn stamped(mut v: ui.View<Msg>, key: str, label: str, w: f32, pic: ui.Image
 /// Before the first playlist: the same poster as a track, so the first song slides into place.
 priv fn waiting(a: App, mut v: ui.View<Msg>) {
     let offline = a.feed is .Offline
-    v.row("stage", POSTER) { mut v =>
+    poster(mut v) { mut v =>
         v.col("words", ui.Box { w: .Fill }) { mut v =>
             headline(a, mut v, if offline { "OFFLINE" } else { "LOADING" }, if offline { "NO SIGNAL" } else { "TUNING IN" })
             v.text("station", "KISS FM 92.5", ink(mut v, 24.0, FACE_STRONG, hot()))
@@ -157,7 +160,7 @@ priv fn signal(mut v: ui.View<Msg>, pulse: f32, flat: bool) {
 
 priv fn now_playing(a: App, mut v: ui.View<Msg>) {
     let t = a.tracks[0]
-    v.row("stage", POSTER) { mut v =>
+    poster(mut v) { mut v =>
         v.col("words", ui.Box { w: .Fill }) { mut v =>
             headline(a, mut v, if a.feed is .Offline { "LAST SEEN" } else { "ON AIR" }, t.track_title)
             v.text("artist", t.track_artist, ink(mut v, 24.0, FACE_STRONG, hot()))
@@ -170,11 +173,21 @@ priv fn now_playing(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn poster_w(v: ui.View<Msg>) -> f32 { std.f32.min(v.vp().w - EDGE * 2.0, POSTER_MAX_W) }
+
+/// The words and the artwork side by side, centered in the space between the header and the controls.
+priv fn poster(mut v: ui.View<Msg>, body: (mut ui.View<Msg>) -> ()) {
+    let w = poster_w(v)
+    v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row("stage", ui.Box { w: .Fixed { pt: w }, gap: STAGE_GAP }) { mut v => body(mut v) }
+    }
+}
+
 /// The stamp and the big title under it.
 priv fn headline(a: App, mut v: ui.View<Msg>, label: str, title: str) {
     let vp = v.vp()
-    let text_w = std.f32.max(vp.w - EDGE * 2.0 - STAGE_W - 32.0, 200.0)
-    let text_h = std.f32.max(vp.h - 112.0 - 104.0 - 170.0, 150.0)
+    let text_w = std.f32.max(poster_w(v) - STAGE_W - STAGE_GAP, 200.0)
+    let text_h = std.f32.clamp(vp.h - 112.0 - 104.0 - 170.0, 150.0, TITLE_MAX_H)
     stamped(mut v, "stamp", label, STAMP_WIDE_PT, a.pics.stamp_wide)
     v.spacer("s1", .Fill, .Fixed { pt: 14.0 })
     let (size, lines) = fit_title(mut v, title, text_w, text_h)
@@ -270,18 +283,7 @@ priv fn controls(a: App, mut v: ui.View<Msg>) {
     let rule = v.style(ui.Style { bg: .Some(rgb(0x262626)) })
     v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
     v.row("controls", ui.Box { h: .Fixed { pt: 103.0 }, align: .Center, gap: 24.0, style: bar, pad: ui.Insets { left: EDGE, right: EDGE, top: 0.0, bottom: 0.0 } }) { mut v =>
-        v.stack("play", ui.Box.fixed(76.0, 56.0)) { mut v =>
-            let st = v.style(ui.Style {
-                font: ui.Font.sized(0.0, 0)
-                bg: .Some(ground()), hover_bg: .Some(rgb(0x1c1816)), pressed_bg: .Some(rgb(0x2a2320))
-                border_w: 1.0, border: .Some(rgb(0x35302d)), radius: 4.0
-            })
-            v.button_box("button", if a.playing { "Pause" } else { "Play" }, .Fill, .Fill, st, .TogglePlay)
-            v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.decorative()
-                v.image("glyph", ui.Size { w: GLYPH_PT, h: GLYPH_PT }, if a.playing { a.pics.pause } else { a.pics.play })
-            }
-        }
+        play_button(a, mut v)
         if a.tab is .History && !a.tracks.is_empty() {
             v.image("cover", ui.Size { w: THUMB_PT, h: THUMB_PT }, a.thumb_of(a.tracks[0].track_image))
             v.decorative()
@@ -295,6 +297,29 @@ priv fn controls(a: App, mut v: ui.View<Msg>) {
             v.text_box("line", line, .Fill, .Hug, ink(mut v, 15.0, FACE_TEXT, quiet()))
         }
         volume(a, mut v)
+    }
+}
+
+/// A glass tank of blood. The picture is taller than the button, so what runs out on pause falls past it.
+priv fn play_button(a: App, mut v: ui.View<Msg>) {
+    v.stack("play", ui.Box.fixed(TANK_W, TANK_H + 2.0 * TANK_SPILL)) { mut v =>
+        v.image("tank", ui.Size { w: TANK_W, h: TANK_H + 2.0 * TANK_SPILL }, a.tank)
+        v.decorative()
+        v.col("glass", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: TANK_SPILL, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0)
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+                border_w: 1.0, border: .Some(if a.hand.is_some() { red() } else { rgb(0x35302d) }), radius: 4.0
+            })
+            v.button_box("button", if a.playing { "Pause" } else { "Play" }, .Fill, .Fixed { pt: TANK_H }, st, .TogglePlay)
+            v.on_input { move e =>
+                match e.kind {
+                    .Move => .Send(Msg.Hover(.Some(Spot { x: e.x, y: e.y })))
+                    .Leave => .Send(Msg.Hover(.None))
+                    _ => .Pass
+                }
+            }
+        }
     }
 }
 

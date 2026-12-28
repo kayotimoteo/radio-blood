@@ -1,0 +1,579 @@
+/// The blood inside the play button: a small particle fluid, and the picture of it.
+///
+/// The liquid is a double density relaxation (Clavet et al., 2005), and its surface and lighting follow
+/// the fluid on blood-lang.org. Lengths are points and times are seconds. Nothing here does I/O.
+namespace radio_blood
+
+pub const TANK_W: f32 = 112.0
+pub const TANK_H: f32 = 72.0
+/// Room above and below the tank. Blood that leaves falls through the lower part.
+pub const TANK_SPILL: f32 = 15.0
+
+/// What the blood is doing.
+@derive(Copy, Eq, Show)
+pub enum Flow { Empty, Full, Swirl }
+
+/// Where the pointer is, in points from the tank's top left corner.
+@derive(Copy, Eq, Show)
+pub struct Spot { x: f32, y: f32 }
+
+@derive(Copy)
+priv struct Bead {
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    was_x: f32 = 0.0
+    was_y: f32 = 0.0
+    /// How thick the film is here, `-1..=1`. It travels with the bead, which makes currents visible.
+    body: f32
+    /// The next bead in the same cell, plus one; 0 ends the list.
+    next: u32 = 0
+}
+
+@derive(Copy)
+priv struct Shade { r: f32, g: f32, b: f32, tone: f32 }
+
+/// How far one bead feels another.
+priv const REACH: f32 = 8.0
+priv const REST: f32 = 2.5
+priv const STEP: f32 = 1.0 / 120.0
+priv const GRAVITY: f32 = 900.0
+priv const FULL_BEADS: u64 = 920
+priv const SWIRL_BEADS: u64 = 300
+/// What wells up in an empty tank under the pointer.
+priv const HOVER_BEADS: u64 = 150
+
+/// Neighbor cells, with one spare cell on every side.
+priv const COLS: u64 = 17
+priv const ROWS: u64 = 17
+
+/// The surface lattice has one node per point, and a margin as wide as the longest relaxation stride.
+priv const MARGIN: u64 = 8
+priv const LATTICE_W: u64 = 128
+priv const LATTICE_H: u64 = 120
+priv const NODES: u64 = LATTICE_W * LATTICE_H
+priv const SHADES: u64 = 64
+
+pub struct Tank {
+    priv beads: Vec<Bead> = []
+    priv cells: Vec<u32> = []
+    priv mass: Vec<f32> = []
+    priv body: Vec<f32> = []
+    priv height: Vec<f32> = []
+    priv relaxed: Vec<f32> = []
+    priv shades: Vec<Shade> = []
+    priv time: f32 = 0.0
+    priv owed: f32 = 0.0
+    priv poured: u64 = 0
+    /// 0 shows the play triangle and 1 the pause bars.
+    priv morph: f32 = 0.0
+    priv flow: Flow = .Empty
+    priv hand: Option<Spot> = .None
+    priv hand_vx: f32 = 0.0
+    priv hand_vy: f32 = 0.0
+}
+
+pub fn Tank.new() -> Tank {
+    let shades = Vec.with_capacity<Shade>(SHADES * SHADES)
+    for y in 0..SHADES {
+        for x in 0..SHADES {
+            let half = (SHADES - 1).to_f32() / 2.0
+            shades.push(light(x.to_f32() / half - 1.0, y.to_f32() / half - 1.0))
+        }
+    }
+    Tank {
+        cells: Vec.filled<u32>(COLS * ROWS, 0)
+        mass: Vec.filled<f32>(NODES, 0.0)
+        body: Vec.filled<f32>(NODES, 0.0)
+        height: Vec.filled<f32>(NODES, 0.0)
+        relaxed: Vec.filled<f32>(NODES, 0.0)
+        shades: move shades
+    }
+}
+
+/// How many beads the tank should hold.
+priv fn Tank.wanted(t: Tank) -> u64 {
+    match t.flow {
+        .Full => FULL_BEADS
+        .Swirl => SWIRL_BEADS
+        .Empty => if t.hand.is_some() { HOVER_BEADS } else { 0 }
+    }
+}
+
+/// Whether nothing will change until the flow or the pointer does.
+pub fn Tank.at_rest(t: Tank) -> bool {
+    t.flow is .Empty && t.hand.is_none() && t.beads.is_empty() && t.morph == 0.0
+}
+
+/// How full the tank is, `0..=1`.
+priv fn level(t: Tank) -> f32 { t.beads.len().to_f32() / FULL_BEADS.to_f32() }
+
+/// Moves the blood on by `dt` seconds. A long gap counts as a short one, so a stall never explodes.
+pub fn Tank.advance(mut t: Tank, flow: Flow, hand: Option<Spot>, dt: f32) {
+    let span = std.f32.clamp(dt, 0.004, 0.05)
+    t.hand_vx = 0.0
+    t.hand_vy = 0.0
+    if hand is .Some(now) {
+        if t.hand is .Some(before) {
+            t.hand_vx = std.f32.clamp((now.x - before.x) / span, -900.0, 900.0)
+            t.hand_vy = std.f32.clamp((now.y - before.y) / span, -900.0, 900.0)
+        }
+    }
+    t.hand = hand
+    // The click that starts or stops the sound also hits the blood.
+    if (flow is .Empty) != (t.flow is .Empty) { t.splash() }
+    t.flow = flow
+    let goal: f32 = if flow is .Empty { 0.0 } else { 1.0 }
+    t.morph = std.f32.clamp(t.morph + std.f32.clamp(goal - t.morph, -span * 6.0, span * 6.0), 0.0, 1.0)
+    t.owed += span
+    while t.owed >= STEP {
+        t.owed -= STEP
+        t.step()
+    }
+}
+
+/// Runs until the flow has settled, for still pictures and reduced motion.
+pub fn Tank.settle(mut t: Tank, flow: Flow, hand: Option<Spot>) {
+    for _i in 0..150 { t.advance(flow, hand, 1.0 / 60.0) }
+}
+
+priv fn Tank.splash(mut t: Tank) {
+    let at = t.hand ?? Spot { x: TANK_W / 2.0, y: TANK_H / 2.0 }
+    for b in mut t.beads {
+        let dx = b.x - at.x
+        let dy = b.y - at.y
+        let far = hypot(dx, dy)
+        let push = 330.0 * std.f32.max(0.0, 1.0 - far / 46.0) / (far + 3.0)
+        b.vx += dx * push
+        b.vy += dy * push - 40.0
+    }
+}
+
+priv fn Tank.step(mut t: Tank) {
+    t.time += STEP
+    t.pour()
+    t.push()
+    t.thicken()
+    for b in mut t.beads {
+        b.was_x = b.x
+        b.was_y = b.y
+        b.x += b.vx * STEP
+        b.y += b.vy * STEP
+    }
+    t.relax()
+    t.contain()
+}
+
+/// Adds the beads that are missing: from the top for a flow, from the floor under a hovering pointer.
+priv fn Tank.pour(mut t: Tank) {
+    let want = t.wanted()
+    let batch: u64 = if t.flow is .Empty { 2 } else { 6 }
+    for _i in 0..batch {
+        if t.beads.len() >= want { return }
+        let n = t.poured
+        t.poured = (n + 1) % 100_000
+        let jitter = hash01(n, 3) - 0.5
+        // Beads poured together share a thickness, so a stream stays visible as a streak.
+        let body = std.f32.sin(n.to_f32() * 0.11) * 0.75 + (hash01(n, 5) - 0.5) * 0.5
+        t.beads.push(if t.flow is .Empty {
+            Bead { x: 2.0 + hash01(n, 4) * (TANK_W - 4.0), y: TANK_H - 1.0 + jitter, vx: 0.0, vy: -60.0, body }
+        } else {
+            let sway = std.f32.sin(t.time * 5.0) * 14.0
+            Bead { x: TANK_W * 0.5 + sway + jitter * 34.0, y: 1.5 + hash01(n, 4) * 5.0, vx: sway * 4.0, vy: 230.0, body }
+        })
+    }
+}
+
+priv fn Tank.push(mut t: Tank) {
+    let want = t.wanted()
+    let time = t.time
+    let flow = t.flow
+    let hand = t.hand
+    let hvx = t.hand_vx
+    let hvy = t.hand_vy
+    let i: u64 = 0
+    for b in mut t.beads {
+        let leaving = i >= want
+        i += 1
+        if flow is .Swirl && !leaving {
+            // Around the glyph on an ellipse, bunched behind a head that everyone can follow.
+            let x = (b.x - TANK_W / 2.0) / 1.42
+            let y = b.y - TANK_H / 2.0
+            let r = std.f32.max(hypot(x, y), 1.0)
+            let ux = x / r
+            let uy = y / r
+            let turn = time * 5.2
+            let lead = ux * std.f32.sin(turn) - uy * std.f32.cos(turn)
+            let speed = 150.0 + 48.0 * lead
+            let inward = (26.0 - r) * 260.0 - speed * speed / r
+            b.vx += ((-uy * speed * 1.42 - b.vx) * 9.0 + ux * inward * 1.42) * STEP
+            b.vy += ((ux * speed - b.vy) * 9.0 + uy * inward) * STEP
+        } else {
+            b.vy += GRAVITY * STEP
+        }
+        if flow is .Full && !leaving {
+            // A slow tide and two eddies keep it alive while the music plays.
+            let tide = std.f32.sin(time * 2.1) + 0.6 * std.f32.sin(time * 3.7 + 1.0)
+            let deep = b.y / TANK_H
+            b.vx += (tide * 42.0 + 120.0 * std.f32.sin(b.y * 0.13 + time * 1.3)) * STEP
+            b.vy += 150.0 * std.f32.sin(b.x * 0.085 - time * 1.9) * deep * STEP
+        }
+        if hand is .Some(at) {
+            let dx = b.x - at.x
+            let dy = b.y - at.y
+            let far = hypot(dx, dy)
+            let near = std.f32.max(0.0, 1.0 - far / (if flow is .Empty { 44.0 } else { 26.0 }))
+            if near > 0.0 {
+                if flow is .Empty {
+                    // A nearly empty tank reaches for the pointer.
+                    b.vx -= (dx * 110.0 + b.vx * 5.0) * near * STEP
+                    b.vy -= (GRAVITY * 1.7 + dy * 60.0 + b.vy * 5.0) * near * STEP
+                } else {
+                    let away = 2600.0 * near / (far + 2.0) * STEP
+                    b.vx += dx * away
+                    b.vy += dy * away
+                }
+                // Moving the pointer drags the blood along.
+                b.vx += (hvx - b.vx) * near * near * 14.0 * STEP * std.f32.min(1.0, std.f32.abs(hvx) / 60.0)
+                b.vy += (hvy - b.vy) * near * near * 14.0 * STEP * std.f32.min(1.0, std.f32.abs(hvy) / 60.0)
+            }
+        }
+    }
+}
+
+/// The cell a bead is in. Beads never leave the lattice, because `contain` runs last.
+priv fn cell_of(x: f32, y: f32) -> u64 {
+    let col = std.f32.clamp(x / REACH, 0.0, (COLS - 3).to_f32()).to_u64() + 1
+    let row = std.f32.clamp((y + REACH) / REACH, 0.0, (ROWS - 3).to_f32()).to_u64() + 1
+    row * COLS + col
+}
+
+priv fn Tank.index(mut t: Tank) {
+    for c in mut t.cells { c = 0 }
+    for i in 0..t.beads.len() {
+        let at = cell_of(t.beads[i].x, t.beads[i].y)
+        t.beads[i].next = t.cells[at]
+        t.cells[at] = i.to_u32() + 1
+    }
+}
+
+/// Viscosity: neighbors drift toward one speed.
+priv fn Tank.thicken(mut t: Tank) {
+    t.index()
+    for i in 0..t.beads.len() {
+        let b = t.beads[i]
+        let ax: f32 = 0.0
+        let ay: f32 = 0.0
+        let first = cell_of(b.x, b.y) - COLS - 1
+        for row in 0..3 {
+            for col in 0..3 {
+                let slot = t.cells[first + row * COLS + col]
+                while slot != 0 {
+                    let o = t.beads[slot.to_u64() - 1]
+                    let dx = b.x - o.x
+                    let dy = b.y - o.y
+                    let d2 = dx * dx + dy * dy
+                    if d2 < REACH * REACH {
+                        let q = 1.0 - d2 / (REACH * REACH)
+                        ax += (o.vx - b.vx) * q
+                        ay += (o.vy - b.vy) * q
+                    }
+                    slot = o.next
+                }
+            }
+        }
+        t.beads[i].vx += ax * 0.012
+        t.beads[i].vy += ay * 0.012
+    }
+}
+
+/// Pushes crowded beads apart and pulls sparse ones together, which is what holds the surface.
+priv fn Tank.relax(mut t: Tank) {
+    t.index()
+    for i in 0..t.beads.len() {
+        let b = t.beads[i]
+        let first = cell_of(b.x, b.y) - COLS - 1
+        let dense: f32 = 0.0
+        let near: f32 = 0.0
+        for row in 0..3 {
+            for col in 0..3 {
+                let slot = t.cells[first + row * COLS + col]
+                while slot != 0 {
+                    let o = t.beads[slot.to_u64() - 1]
+                    let d2 = (b.x - o.x) * (b.x - o.x) + (b.y - o.y) * (b.y - o.y)
+                    if d2 < REACH * REACH && slot.to_u64() != i + 1 {
+                        let q = 1.0 - std.f32.sqrt(d2) / REACH
+                        dense += q * q
+                        near += q * q * q
+                    }
+                    slot = o.next
+                }
+            }
+        }
+        let press = std.f32.max((dense - REST) * 0.10, -0.06)
+        let crowd = near * 0.16
+        let mx: f32 = 0.0
+        let my: f32 = 0.0
+        for row in 0..3 {
+            for col in 0..3 {
+                let slot = t.cells[first + row * COLS + col]
+                while slot != 0 {
+                    let j = slot.to_u64() - 1
+                    let o = t.beads[j]
+                    let dx = o.x - b.x
+                    let dy = o.y - b.y
+                    let d2 = dx * dx + dy * dy
+                    if d2 < REACH * REACH && j != i {
+                        let d = std.f32.sqrt(d2) + 0.001
+                        let q = 1.0 - d / REACH
+                        let move_by = std.f32.min(q * (press + crowd * q), 1.0) / d * 0.5
+                        t.beads[j].x += dx * move_by
+                        t.beads[j].y += dy * move_by
+                        mx -= dx * move_by
+                        my -= dy * move_by
+                    }
+                    slot = o.next
+                }
+            }
+        }
+        t.beads[i].x += mx
+        t.beads[i].y += my
+    }
+}
+
+/// Keeps beads inside the glass, lets surplus ones out through the floor, and reads back the speeds.
+priv fn Tank.contain(mut t: Tank) {
+    let want = t.wanted()
+    let i = t.beads.len()
+    while i > 0 {
+        i -= 1
+        let b = t.beads[i]
+        let leaving = i >= want
+        if leaving && b.y > TANK_H + TANK_SPILL + 6.0 {
+            // The last bead is leaving too, so the ones that stay keep their places.
+            let _ = t.beads.swap_remove(i) ?? b
+            continue
+        }
+        // Beads touching the walls all press on the same line; a little spread keeps them apart.
+        let skin = 0.8 + 0.5 * hash01(i, 9)
+        b.x = std.f32.clamp(b.x, skin, TANK_W - skin)
+        b.y = std.f32.max(b.y, skin)
+        if !leaving && b.y < TANK_H + 4.0 { b.y = std.f32.min(b.y, TANK_H - skin) }
+        b.vx = std.f32.clamp((b.x - b.was_x) / STEP, -700.0, 700.0)
+        b.vy = std.f32.clamp((b.y - b.was_y) / STEP, -700.0, 700.0)
+        t.beads[i] = b
+    }
+}
+
+// ---- The picture --------------------------------------------------------------------------------
+
+priv fn smooth(a: f32, b: f32, v: f32) -> f32 {
+    let t = std.f32.clamp((v - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// A soft lamp in the reflected direction `(x, y, z)`.
+priv fn lamp(r: (f32, f32, f32), at: (f32, f32, f32), size: (f32, f32, f32)) -> f32 {
+    let x = (r.0 - at.0) / size.0
+    let y = (r.1 - at.1) / size.1
+    let z = (r.2 - at.2) / size.2
+    std.f32.exp(-(x * x + y * y + z * z))
+}
+
+/// Color and brightness of wet blood whose surface faces `(x, y)`, with the lamps of blood-lang.org.
+priv fn light(x: f32, y: f32) -> Shade {
+    let z = std.f32.sqrt(std.f32.max(0.0, 1.0 - x * x - y * y))
+    let r = (2.0 * x * z, 2.0 * y * z, 2.0 * z * z - 1.0)
+    let sun = std.f32.max(0.0, -0.56 * x - 0.77 * y + 0.3 * z)
+    let rim = (1.0 - z) * (1.0 - z)
+    let under = std.f32.max(0.0, 0.36 * x + 0.91 * y)
+    let ruby = 0.43 + 0.48 * sun * sun + 0.45 * under * under * under + 0.31 * rim
+    let spec = 1.28 * lamp(r, (-0.41, -0.78, 0.47), (0.38, 0.109, 0.6))
+        + 0.42 * lamp(r, (-0.46, -0.76, 0.54), (0.68, 0.29, 0.82))
+        + 0.91 * lamp(r, (-0.88, -0.18, -0.17), (0.095, 0.31, 0.7))
+        + 0.64 * lamp(r, (0.62, 0.63, -0.44), (0.31, 0.11, 0.65))
+        + rim * sun * 1.4
+    let white = smooth(0.07, 1.0, spec)
+    let deep = 0.65 + 0.35 * ruby
+    Shade {
+        r: mix(238.0 * deep, 255.0, white)
+        g: mix(26.0 * deep, 236.0, white)
+        b: mix(50.0 * deep, 228.0, white)
+        tone: 0.1 + 0.87 * ruby + 0.42 * spec
+    }
+}
+
+/// Spreads the beads over the lattice, then inflates the wet part into a rounded surface.
+priv fn Tank.surface(mut t: Tank) {
+    for i in 0..NODES { t.mass[i] = 0.0; t.body[i] = 0.0 }
+    let r: f32 = 6.0
+    let want = t.wanted()
+    // The lattice row at the glass floor. Only blood on its way out goes past it.
+    let floor = (TANK_H + TANK_SPILL).to_u64() + MARGIN - 1
+    for n in 0..t.beads.len() {
+        let b = t.beads[n]
+        let last = if n < want { floor } else { LATTICE_H }
+        let x = b.x + MARGIN.to_f32()
+        let y = std.f32.min(b.y + TANK_SPILL, TANK_H + 2.0 * TANK_SPILL) + MARGIN.to_f32()
+        for j in (y - r + 1.0).to_u64()..=(y + r).to_u64() {
+            let dy = j.to_f32() + 0.5 - y
+            for i in (x - r + 1.0).to_u64()..=(x + r).to_u64() {
+                let dx = i.to_f32() + 0.5 - x
+                let q = 1.0 - (dx * dx + dy * dy) / (r * r)
+                if q > 0.0 && j < last && i < LATTICE_W {
+                    let w = q * q * q
+                    t.mass[j * LATTICE_W + i] += w
+                    t.body[j * LATTICE_W + i] += w * b.body
+                }
+            }
+        }
+    }
+    for i in 0..NODES {
+        let m = t.mass[i]
+        if m > 0.0 { t.body[i] /= m + 0.05 }
+        t.mass[i] = std.f32.clamp((m - 0.45) * 0.8, 0.0, 1.0)
+    }
+    // Last frame's surface is a good first guess, so a few passes are enough.
+    for stride in [8u64, 5, 3, 2, 1] {
+        let lift = (stride * stride).to_f32()
+        for pass in 0..2 {
+            for y in MARGIN..LATTICE_H - MARGIN {
+                for i in y * LATTICE_W + MARGIN..(y + 1) * LATTICE_W - MARGIN {
+                    let m = t.mass[i]
+                    if pass == 0 {
+                        t.relaxed[i] = if m > 0.0 {
+                            ((t.height[i - stride] + t.height[i + stride] + t.height[i - stride * LATTICE_W] + t.height[i + stride * LATTICE_W]) * 0.25 + lift) * m
+                        } else { 0.0 }
+                    } else {
+                        t.height[i] = if m > 0.0 {
+                            ((t.relaxed[i - stride] + t.relaxed[i + stride] + t.relaxed[i - stride * LATTICE_W] + t.relaxed[i + stride * LATTICE_W]) * 0.25 + lift) * m
+                        } else { 0.0 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The light on the surface at lattice node `i`.
+priv fn Tank.shade_at(t: Tank, i: u64) -> Shade {
+    let h = t.height
+    let x = h[i - 1] - h[i + 1]
+    let y = h[i - LATTICE_W] - h[i + LATTICE_W]
+    let z = 4.0 * std.f32.sqrt(h[i])
+    // Thick and thin streaks bend the light even where the surface is flat.
+    x += (t.body[i - 1] - t.body[i + 1]) * z * 0.9
+    y += (t.body[i - LATTICE_W] - t.body[i + LATTICE_W]) * z * 0.9
+    let long = std.f32.sqrt(x * x + y * y + z * z + 0.0001)
+    let half = (SHADES - 1).to_f32() / 2.0
+    let u = ((x / long + 1.0) * half + 0.5).to_u64()
+    let v = ((y / long + 1.0) * half + 0.5).to_u64()
+    t.shades[v * SHADES + u]
+}
+
+/// Signed distance in points to the glass, a rounded rectangle; negative inside.
+priv fn glass(x: f32, y: f32) -> f32 {
+    let r: f32 = 4.0
+    let dx = std.f32.abs(x - TANK_W / 2.0) - TANK_W / 2.0 + r
+    let dy = std.f32.abs(y - TANK_H / 2.0) - TANK_H / 2.0 + r
+    hypot(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0)) + std.f32.min(std.f32.max(dx, dy), 0.0) - r
+}
+
+priv fn byte(v: f32) -> u8 { std.f32.clamp(v + 0.5, 0.0, 255.0).to_u8() }
+
+/// Draws the tank, `TANK_SPILL` points of room above and below it, and the glyph.
+pub fn Tank.paint(mut t: Tank, scale: f32) -> Canvas {
+    t.surface()
+    let c = Canvas.new(round_px(TANK_W * scale), round_px((TANK_H + 2.0 * TANK_SPILL) * scale))
+    // Light every node once, then blend between nodes.
+    let lit = Vec.filled<Shade>(NODES, Shade { r: 0.0, g: 0.0, b: 0.0, tone: 0.0 })
+    for y in 1..LATTICE_H - 1 {
+        for i in y * LATTICE_W + 1..(y + 1) * LATTICE_W - 1 { if t.mass[i] > 0.0 { lit[i] = t.shade_at(i) } }
+    }
+    let morph = smooth(0.0, 1.0, t.morph)
+    for py in 0..c.h {
+        let y = (py.to_f32() + 0.5) / scale
+        for px in 0..c.w {
+            let x = (px.to_f32() + 0.5) / scale
+            let edge = glass(x, y - TANK_SPILL)
+            let inside = std.f32.clamp(0.5 - edge * scale, 0.0, 1.0)
+            let gx = x + MARGIN.to_f32() - 0.5
+            let gy = y + MARGIN.to_f32() - 0.5
+            let at = gy.to_u64() * LATTICE_W + gx.to_u64()
+            let fx = gx - std.f32.floor(gx)
+            let fy = gy - std.f32.floor(gy)
+            let w = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy]
+            let near = [at, at + 1, at + LATTICE_W, at + LATTICE_W + 1]
+            let mass: f32 = 0.0
+            let r: f32 = 0.0
+            let g: f32 = 0.0
+            let b: f32 = 0.0
+            let tone: f32 = 0.0
+            let sum: f32 = 0.0001
+            for k in 0..4u64 {
+                let m = t.mass[near[k]] * w[k]
+                let s = lit[near[k]]
+                mass += m
+                if m > 0.0 {
+                    sum += w[k]
+                    r += s.r * w[k]
+                    g += s.g * w[k]
+                    b += s.b * w[k]
+                    tone += s.tone * w[k]
+                }
+            }
+            let wet = smooth(0.12, 0.34, mass)
+            // Below the glass only blood shows; inside it, blood sits on the dark back wall.
+            let cover = if y > TANK_SPILL + TANK_H / 2.0 { std.f32.max(inside, wet) } else { inside }
+            if cover <= 0.0 { continue }
+            let fill = wet * std.f32.min(1.0, 0.3 + 0.75 * tone / sum)
+            let red = mix(10.0, r / sum, fill)
+            let green = mix(10.0, g / sum, fill)
+            let blue = mix(10.0, b / sum, fill)
+            // The glyph is red on the empty glass and bone where blood covers it.
+            let ux = (x - TANK_W / 2.0) / GLYPH_PT + 0.5
+            let uy = (y - TANK_SPILL - TANK_H / 2.0) / GLYPH_PT + 0.5
+            if ux > -0.3 && ux < 1.3 && uy > -0.3 && uy < 1.3 {
+                let d = mix(glyph_distance(.Play, ux, uy), glyph_distance(.Pause, ux, uy), morph) * GLYPH_PT
+                let shadow = 1.0 - 0.62 * wet * smooth(6.0, 0.0, d)
+                let on = std.f32.clamp(0.5 - d * scale, 0.0, 1.0)
+                red = mix(red * shadow, mix(220.0, 255.0, wet), on)
+                green = mix(green * shadow, mix(31.0, 240.0, wet), on)
+                blue = mix(blue * shadow, mix(58.0, 234.0, wet), on)
+            }
+            c.put(px, py, Rgb { r: byte(red), g: byte(green), b: byte(blue) }, byte(cover * 255.0))
+        }
+    }
+    t.stipple(mut c, scale, morph)
+    c
+}
+
+/// Fine dark grains that ride on the blood, like the ink print of the rest of the window.
+priv fn Tank.stipple(t: Tank, mut c: Canvas, scale: f32, morph: f32) {
+    let side = std.num.max(round_px(scale * 0.75), 1)
+    for i in 0..t.beads.len() {
+        let b = t.beads[i]
+        for k in 0..7u64 {
+            let x = b.x + (hash01(i * 7 + k, 11) - 0.5) * 6.4
+            let y = b.y + (hash01(i * 7 + k, 12) - 0.5) * 6.4
+            if glass(x, y) > -0.8 { continue }
+            let ux = (x - TANK_W / 2.0) / GLYPH_PT + 0.5
+            let uy = (y - TANK_H / 2.0) / GLYPH_PT + 0.5
+            if mix(glyph_distance(.Play, ux, uy), glyph_distance(.Pause, ux, uy), morph) * GLYPH_PT < 1.0 { continue }
+            let left = round_px(x * scale)
+            let top = round_px((y + TANK_SPILL) * scale)
+            for py in top..top + side {
+                for px in left..left + side {
+                    if px >= c.w || py >= c.h { continue }
+                    let at = (py * c.w + px) * 4
+                    // Highlights stay clean.
+                    let keep: f32 = if c.px[at + 1] > 90 { 0.94 } else { 0.62 }
+                    for ch in 0..3u64 { c.px[at + ch] = byte(c.px[at + ch].to_f32() * keep) }
+                }
+            }
+        }
+    }
+}

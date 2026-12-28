@@ -7,10 +7,12 @@ priv struct Args {
     tab: Tab = .Now
     volume: f32 = DEFAULT_VOLUME
     screenshot: str = ""
+    cover: str = ""
 }
 
-/// `--play` forces playback, and `--volume 0-100` and `--history` set the first view.
+/// `--play` forces playback (a screenshot only shows it), and `--volume 0-100` and `--history` set the first view.
 /// `--demo` shows sample tracks, and `--screenshot FILE` saves one frame and quits.
+/// `--cover FILE` gives the first sample track an album cover from disk.
 priv fn read_args(argv: Vec<str>) -> Args {
     let out = Args {}
     let i: u64 = 0
@@ -28,6 +30,7 @@ priv fn read_args(argv: Vec<str>) -> Args {
                 i += 1
             }
             "--screenshot" => { out.screenshot = value; i += 1 }
+            "--cover" => { out.cover = value; i += 1 }
             _ => {}
         }
         i += 1
@@ -51,8 +54,14 @@ pub fn main() -> u8 {
 priv fn run(args: Args) -> u8 needs { Host, ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let autoplay = !args.demo && args.screenshot.is_empty()
     let a = App { tab: args.tab, playing: args.play || autoplay, volume: args.volume }
-    let e = Engine { demo: args.demo }
+    let e = Engine { demo: args.demo, still: !args.screenshot.is_empty() }
     if args.demo { a.tracks = demo_tracks(); a.feed = .Ready }
+    if args.demo && !args.cover.is_empty() {
+        let tones: Option<Vec<f32>> = try demo_cover(args.cover)
+        let .Some(found) = tones else { return 4 }
+        a.tracks[0].track_image = args.cover.clone()
+        a.covers.push(Cover { url: args.cover.clone(), tones: move found })
+    }
 
     // A screenshot renders offscreen, so no window appears.
     let r = if args.screenshot.is_empty() { ui.app.Runner.open<ui.app.Main, Msg>() } else {
@@ -79,6 +88,7 @@ priv fn run(args: Args) -> u8 needs { Host, ui.WindowHost, std.sys.Clock, std.sy
                 }
             })
             if !a.shown || a.tuning() { sh.every("frame", std.time.millis(33), Msg.Tick) }
+            if a.flowing { sh.every("flow", std.time.millis(16), Msg.Tick) }
             sh.every("tick", std.time.millis(250), Msg.Tick)
         },
         { _, a, mut v => draw(a, mut v) },
@@ -110,6 +120,11 @@ priv fn run(args: Args) -> u8 needs { Host, ui.WindowHost, std.sys.Clock, std.sy
     }
     e.close()
     0
+}
+
+priv fn demo_cover(path: str) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read(path)?
+    cover_tones(bytes.view_of())?
 }
 
 /// Whether every picture has arrived and been drawn, or it has taken too long.
