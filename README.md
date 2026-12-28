@@ -33,7 +33,7 @@ The portable build loads its fonts from `dist/assets`.
 ### Windows installer
 
 With [NSIS](https://nsis.sourceforge.io/Download) available, build the app as above and run
-`makensis installer.nsi`. Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
+`makensis packaging/installer.nsi`. Share `dist/Radio-Blood-Setup.exe` to distribute the app as a single file.
 Setup installs for the current Windows user and adds a Start menu shortcut. Remove it from
 **Settings → Apps**.
 
@@ -61,13 +61,13 @@ always takes you back to what is on air now.
 
 | File | Role |
 | --- | --- |
-| `main.blood` | Command line, window and main loop |
-| `model.blood` | App state and a pure `update` function |
-| `view.blood` | Everything on screen |
-| `sync.blood` | Keeps audio, playlist and covers in step with the state |
-| `playlist.blood` | Parses the playlist and formats times |
-| `art.blood` | Draws the halftone sleeve, the record, stamps and icons |
-| `host.blood` | Blood's side of the native bridge, and the station URLs |
+| `src/main.blood` | Command line, window and main loop |
+| `src/model.blood` | App state and a pure `update` function |
+| `src/view.blood` | Everything on screen |
+| `src/sync.blood` | Keeps audio, playlist and covers in step with the state |
+| `src/playlist.blood` | Parses the playlist and formats times |
+| `src/art.blood` | Draws the halftone sleeve, the record, stamps and icons |
+| `src/host.blood` | Blood's side of the native bridge, and the station URLs |
 | `native/host_win.c` | Media Foundation for audio, WinHTTP for downloads |
 
 The playlist refreshes every 60 seconds. If the sound stops, the app shows
@@ -80,7 +80,7 @@ has been playing and has no progress bar.
 
 ### Use another station
 
-Change `STREAM_URL`, `PLAYLIST_URL` and `STATION_PAGE` in `host.blood`, and the station name in `view.blood`. Playlist and
+Change `STREAM_URL`, `PLAYLIST_URL` and `STATION_PAGE` in `src/host.blood`, and the station name in `src/view.blood`. Playlist and
 cover URLs must use HTTPS. The playlist must be JSON in this shape:
 
 ```json
