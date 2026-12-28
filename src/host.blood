@@ -9,6 +9,7 @@ priv const STATION_PAGE: str = "https://radiosaovivo.net/kiss/"
 
 pub extern service Host {
     fn configure_window() -> i32 = "radio_configure_window";
+    fn set_caption_layout(height: f32, controls: [f32]) = "radio_set_caption_layout";
     fn window_maximized() -> i32 = "radio_window_maximized";
     fn window_action(action: i32) = "radio_window_action";
     fn motion() -> u32 = "radio_motion";

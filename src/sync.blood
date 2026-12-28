@@ -2,6 +2,37 @@
 /// `Engine.step` runs between frames on the UI thread and never blocks.
 namespace radio_blood
 
+/// Give Windows the presented header and control bounds in logical points.
+pub fn sync_caption(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { Host } {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    set_caption_layout(slot.session.scene)
+    r.restore_slot(ix, move slot)
+}
+
+priv fn set_caption_layout(scene: ui.Scene<Msg>) needs { Host } {
+    let header = ui.Id.root().child("root").child("header")
+    let tabs = header.child("tabs")
+    let window = header.child("window")
+    let .Some(bar) = scene.rect_of(header) else { return }
+    let .Some(now) = scene.rect_of(tabs.child("now")) else { return }
+    let .Some(history) = scene.rect_of(tabs.child("history")) else { return }
+    let .Some(minimize) = scene.rect_of(window.child("minimize")) else { return }
+    let .Some(maximize) = scene.rect_of(window.child("maximize")) else { return }
+    let .Some(close) = scene.rect_of(window.child("close")) else { return }
+
+    // Tab positions follow the left edge, and window buttons follow the right edge.
+    let right = bar.x + bar.w
+    let controls: Vec<f32> = [
+        now.x, now.y, now.w, now.h,
+        history.x, history.y, history.w, history.h,
+        minimize.x - right, minimize.y, minimize.w, minimize.h,
+        maximize.x - right, maximize.y, maximize.w, maximize.h,
+        close.x - right, close.y, close.w, close.h,
+    ]
+    Host.set_caption_layout(bar.y + bar.h, controls.view_of())
+}
+
 priv const SECOND: u64 = 1_000_000_000
 priv const FEED_EVERY: u64 = 60 * SECOND
 priv const FEED_RETRY: u64 = 10 * SECOND

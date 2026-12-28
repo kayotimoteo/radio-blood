@@ -11,8 +11,34 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 static HWND g_window;
+
+// Rectangles in logical points. Negative x is relative to the right edge.
+static float g_caption_height;
+static float g_caption_controls[20];
+
+void radio_set_caption_layout(float height, const float *controls, size_t count) {
+    if (count != ARRAYSIZE(g_caption_controls)) return;
+    memcpy(g_caption_controls, controls, sizeof(g_caption_controls));
+    g_caption_height = height;
+}
+
+static LRESULT caption_hit(POINT cursor, RECT client, UINT dpi) {
+    if (!PtInRect(&client, cursor)) return HTCLIENT;
+    float scale = dpi / 96.0f;
+    float y = cursor.y / scale;
+    if (y >= g_caption_height) return HTCLIENT;
+    for (size_t i = 0; i < ARRAYSIZE(g_caption_controls); i += 4) {
+        const float *rect = &g_caption_controls[i];
+        LONG origin = rect[0] < 0 ? client.right : 0;
+        float x = (cursor.x - origin) / scale;
+        if (x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3])
+            return HTCLIENT;
+    }
+    return HTCAPTION;
+}
 
 static LRESULT CALLBACK window_frame(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
     UINT_PTR id, DWORD_PTR data) {
@@ -30,9 +56,9 @@ static LRESULT CALLBACK window_frame(HWND window, UINT message, WPARAM wparam, L
             POINT cursor = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
             ScreenToClient(window, &cursor);
             UINT dpi = GetDpiForWindow(window);
+            RECT client;
+            GetClientRect(window, &client);
             if (!IsZoomed(window)) {
-                RECT client;
-                GetClientRect(window, &client);
                 int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
                 int border_x = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding;
                 int border_y = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding;
@@ -44,12 +70,11 @@ static LRESULT CALLBACK window_frame(HWND window, UINT message, WPARAM wparam, L
                 if (left) return HTLEFT;
                 if (right) return HTRIGHT;
             }
-            // The top 26 logical pixels stay clear of the header controls.
-            if (cursor.y >= 0 && cursor.y < MulDiv(26, dpi, 96)) return HTCAPTION;
-            return HTCLIENT;
+            return caption_hit(cursor, client, dpi);
         }
         case WM_NCDESTROY:
             g_window = NULL;
+            g_caption_height = 0;
             RemoveWindowSubclass(window, window_frame, id);
             break;
     }
