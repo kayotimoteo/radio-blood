@@ -15,7 +15,10 @@ pub enum Msg {
     Volume(f32)
     Show(Tab)
     Window(WindowAction)
-    /// Sent four times a second so the clock moves and finished requests are picked up.
+    /// The pointer moved over the play button, or left it.
+    Hover(Option<Spot>)
+    /// Sent four times a second so the clock moves and finished requests are picked up, and once per
+    /// frame while something is moving.
     Tick
 }
 
@@ -35,8 +38,6 @@ pub struct Cover {
 pub struct Pics {
     disc: ui.ImageId = ui.ImageId.none()
     drop: ui.ImageId = ui.ImageId.none()
-    play: ui.ImageId = ui.ImageId.none()
-    pause: ui.ImageId = ui.ImageId.none()
     win_minimize: ui.ImageId = ui.ImageId.none()
     win_maximize: ui.ImageId = ui.ImageId.none()
     win_restore: ui.ImageId = ui.ImageId.none()
@@ -61,6 +62,11 @@ pub struct App {
     shown: bool = false
     /// Seconds since the program started, which drives the loading wave.
     pulse: f32 = 0.0
+    /// Where the pointer is over the play button.
+    hand: Option<Spot> = .None
+    /// The blood in the play button, redrawn while `flowing`.
+    tank: ui.ImageId = ui.ImageId.none()
+    flowing: bool = false
     window_action: Option<WindowAction> = .None
     feed: FeedState = .Loading
     tracks: Vec<Track> = []
@@ -82,12 +88,19 @@ pub fn update(mut a: App, msg: Msg) {
         }
         .Show(tab) => a.tab = tab
         .Window(action) => a.window_action = .Some(action)
+        .Hover(hand) => a.hand = hand
         .Tick => {}
     }
 }
 
 /// Whether the loading wave is moving, so the window needs smooth frames.
 pub fn App.tuning(a: App) -> bool { a.tracks.is_empty() && a.feed is .Loading }
+
+/// What the blood in the play button should do: fill it with sound, swirl while there is none yet,
+/// and run out on pause.
+pub fn App.flow(a: App) -> Flow {
+    if !a.playing { .Empty } else if a.audio is .Playing { .Full } else { .Swirl }
+}
 
 /// The volume to send to the speakers.
 pub fn App.loudness(a: App) -> f32 { if a.muted { 0.0 } else { a.volume } }

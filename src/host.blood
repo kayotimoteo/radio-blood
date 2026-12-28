@@ -11,6 +11,7 @@ pub extern service Host {
     fn configure_window() -> i32 = "radio_configure_window";
     fn window_maximized() -> i32 = "radio_window_maximized";
     fn window_action(action: i32) = "radio_window_action";
+    fn motion() -> u32 = "radio_motion";
     fn http_begin(url: [u8]) -> i32 = "radio_http_begin";
     fn http_poll(slot: i32) -> i64 = "radio_http_poll";
     fn http_take(slot: i32, mut out: [u8]) -> u64 = "radio_http_take";
@@ -19,6 +20,19 @@ pub extern service Host {
     fn audio_set_volume(volume: f32) = "radio_audio_set_volume";
     fn audio_state() -> u32 = "radio_audio_state";
     fn exe_dir(mut out: [u8]) -> u64 = "radio_exe_dir";
+}
+
+/// How much the window may move: not at all while minimized, or only in jumps when Windows is set to show
+/// no animations.
+@derive(Copy, Eq, Show)
+pub enum Motion { Hidden, Still, Full }
+
+pub fn motion() -> Motion needs { Host } {
+    match Host.motion() {
+        0 => .Hidden
+        1 => .Still
+        _ => .Full
+    }
 }
 
 /// The result of one look at a request.

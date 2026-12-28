@@ -1,0 +1,27 @@
+namespace radio_blood
+
+priv fn tell(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, msg)
+    cmds
+}
+
+test "the play button reports the pointer, forgets it on leave, and still takes clicks" {
+    let a = App { feed: .Ready, tracks: demo_tracks() }
+    let w = ui.Scene.open<Msg>(512, 1200.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(a, mut sh, text, draw)
+    w.input_with(mut a, .Move { x: 100.0, y: 700.0 }, draw, tell)
+    assert a.hand.is_some()
+    let at = a.hand ?? Spot { x: 0.0, y: 0.0 }
+    // The bar centers a 102 point stack in 103 points, 15 points above the glass.
+    assert std.f32.abs(at.x - 44.0) < 1.0 && std.f32.abs(at.y - 27.5) < 1.5
+    let _ = w.step_with(a, mut sh, text, draw)
+    w.input_with(mut a, .Down { x: 100.0, y: 700.0 }, draw, tell)
+    w.input_with(mut a, .Up { x: 100.0, y: 700.0 }, draw, tell)
+    assert a.playing
+    let _ = w.step_with(a, mut sh, text, draw)
+    w.input_with(mut a, .Move { x: 600.0, y: 300.0 }, draw, tell)
+    assert a.hand.is_none()
+}

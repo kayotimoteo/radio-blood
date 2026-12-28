@@ -20,3 +20,16 @@ test "mute keeps the volume, and moving the slider unmutes" {
     update(mut a, .Volume(1.7))
     assert !a.muted && a.loudness() == 1.0
 }
+
+test "the play button's blood follows the sound, not just the click" {
+    let a = App {}
+    assert a.flow() is .Empty
+    update(mut a, .TogglePlay)
+    assert a.flow() is .Swirl
+    a.audio = .Playing
+    assert a.flow() is .Full
+    a.audio = .Buffering
+    assert a.flow() is .Swirl
+    update(mut a, .TogglePlay)
+    assert a.flow() is .Empty
+}

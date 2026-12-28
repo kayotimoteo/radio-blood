@@ -5,12 +5,20 @@ namespace radio_blood
 priv const SECOND: u64 = 1_000_000_000
 priv const FEED_EVERY: u64 = 60 * SECOND
 priv const FEED_RETRY: u64 = 10 * SECOND
+priv const TANK_EVERY: u64 = 12_000_000
 priv const AUDIO_RETRY: u64 = 2 * SECOND
 /// How long the stream may take to start before we try again.
 priv const AUDIO_PATIENCE: u64 = 15 * SECOND
 
 pub struct Engine {
     demo: bool = false
+    /// For screenshots: the blood is settled instead of moving, and Play shows as playing without a stream,
+    /// which can't start without a window.
+    still: bool = false
+    tank: Tank = Tank.new()
+    tank_scale: f32 = 0.0
+    tank_flow: Flow = .Empty
+    tank_at: u64 = 0
     started_at: u64 = 0
     /// Whether a player is open, and since when.
     open: bool = false
@@ -35,10 +43,38 @@ pub fn Engine.step(mut e: Engine, mut a: App, mut sh: ui.Window, scale: f32) nee
     a.zone = std.sys.Clock.zone_offset(wall) ?? 0
     if e.started_at == 0 { e.started_at = mono }
     a.pulse = ((mono - e.started_at) / 1_000_000).to_f32() / 1000.0
-    e.sync_audio(mut a, mono)
+    if e.still { a.audio = if a.playing { .Playing } else { .Stopped } } else { e.sync_audio(mut a, mono) }
     if e.demo { a.now = DEMO_NOW } else { e.sync_feed(mut a, mono) }
     sync_covers(mut a)
     e.sync_pictures(mut a, mut sh, scale)
+    e.sync_tank(mut a, mut sh, scale, mono)
+}
+
+/// Moves the blood in the play button and uploads its next picture. An empty tank costs nothing.
+priv fn Engine.sync_tank(mut e: Engine, mut a: App, mut sh: ui.Window, scale: f32, mono: u64) needs { Host, ui.WindowHost } {
+    let mode = if e.still { Motion.Still } else { motion() }
+    let flow = a.flow()
+    let rescaled = e.tank_scale != scale
+    match mode {
+        .Hidden => { a.flowing = false; return }
+        .Still => {
+            a.flowing = false
+            if !rescaled && e.tank_flow == flow { return }
+            e.tank.settle(flow, .None)
+        }
+        .Full => {
+            let was_at_rest = e.tank.at_rest()
+            a.flowing = !was_at_rest || !(flow is .Empty) || a.hand.is_some()
+            if !a.flowing && !rescaled { e.tank_at = mono; return }
+            // Input can wake the loop more often than the screen refreshes.
+            if !rescaled && mono - e.tank_at < TANK_EVERY { return }
+            if a.flowing { e.tank.advance(flow, a.hand, ((mono - e.tank_at) / 1000).to_f32() / 1_000_000.0) }
+            e.tank_at = mono
+        }
+    }
+    e.tank_flow = flow
+    e.tank_scale = scale
+    a.tank = upload(mut sh, a.tank, e.tank.paint(scale))
 }
 
 priv fn Engine.sync_audio(mut e: Engine, mut a: App, mono: u64) needs { Host } {
@@ -146,8 +182,6 @@ priv fn Engine.sync_pictures(mut e: Engine, mut a: App, mut sh: ui.Window, scale
         a.pics = Pics {
             disc: upload(mut sh, p.disc, disc(scale))
             drop: upload(mut sh, p.drop, glyph(.Drop, DROP_W_PT, DROP_H_PT, scale))
-            play: upload(mut sh, p.play, glyph(.Play, GLYPH_PT, GLYPH_PT, scale))
-            pause: upload(mut sh, p.pause, glyph(.Pause, GLYPH_PT, GLYPH_PT, scale))
             win_minimize: upload(mut sh, p.win_minimize, window_icon(.Minimize, WINDOW_ICON_PT, scale))
             win_maximize: upload(mut sh, p.win_maximize, window_icon(.Maximize, WINDOW_ICON_PT, scale))
             win_restore: upload(mut sh, p.win_restore, window_icon(.Restore, WINDOW_ICON_PT, scale))
