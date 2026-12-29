@@ -98,6 +98,7 @@ priv fn run(args: Args) -> u8 needs { Host, ui.WindowHost, std.sys.Clock, std.sy
         if args.screenshot.is_empty() {
             if !framed { framed = Host.configure_window() != 0 }
             if framed {
+                sync_caption(mut r)
                 a.maximized = Host.window_maximized() != 0
                 if a.window_action is .Some(action) {
                     a.window_action = .None
