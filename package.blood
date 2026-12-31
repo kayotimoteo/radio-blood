@@ -4,7 +4,7 @@
 /// bridge to Media Foundation (audio) and WinHTTP (network), which have no flat Blood binding yet.
 Package {
     name: "radio_blood"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "radio_blood.main"
     deps: [
         Dep { name: "image", source: .Blood }

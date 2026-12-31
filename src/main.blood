@@ -82,8 +82,8 @@ priv fn run(args: Args) -> u8 needs { Host, ui.WindowHost, std.sys.Clock, std.sy
         { a, mut sh =>
             sh.window_with(ui.app.MAIN, "Radio Blood", ui.app.WindowSpec {
                 kind: .Standard {
-                    initial_size: ui.app.Size.new(1200.0, 760.0)
-                    min: .Some(ui.app.Size.new(1000.0, 724.0))
+                    initial_size: ui.Size.new(1200.0, 760.0)
+                    min: .Some(ui.Size.new(1000.0, 724.0))
                     visible: a.shown
                 }
             })
