@@ -1,0 +1,8 @@
+namespace radio_blood
+
+test "the Radio Blood license lists 2027" {
+    provide { std.sys.Host } {
+        let license = std.sys.Fs.read_text("LICENSE")?
+        assert license.split("\n")[2].trim() == "Copyright (c) 2027 Radio Blood contributors"
+    }
+}
